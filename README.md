@@ -246,27 +246,42 @@ enrichment service — primary/named-key store lookups, DLQ, counters.
 ### Writing
 
 ```csharp
-// Declares + opens the shop.ingest session; each AppendAsync completes
-// after majority commit (at least 2 of 3 Nodes):
+// Declares + opens the shop.ingest session — WriteAsync is the
+// always-async default: it queues the record and completes once the
+// coalesced batch majority-commits (at least 2 of 3 Nodes):
 var writer = await orders.WriterAsync("ingest");
-var appended = await writer.AppendAsync("order-42", new Order("order-42", 99));
+var appended = await writer.WriteAsync("order-42", new Order("order-42", 99));
 // appended: MessageId, Cursor, Deduplicated, Durability — the ack payload
 
-// Idempotent events: pin requestId for caller-driven retries —
+// Idempotent events: pin RequestId for caller-driven retries —
 // the same identity replays its committed result instead of writing twice.
-await writer.AppendEventAsync(new FeedEvent<string, Order>(
+await writer.WriteEventAsync(new FeedEvent<string, Order>(
     order, "order-42", requestId: Guid.NewGuid(),
     metadata: Codecs.TextMetadata(new() { ["source"] = "api" })));
+```
 
-// One commit for a group of records:
+A per-writer sender task coalesces queued writes into one
+`append-batch` commit — `writer.Linger(TimeSpan)` (default 5&nbsp;ms)
+and `writer.MaxBatchRecords(n)` (default 256) tune the batching,
+`writer.Pending` reports queued-not-yet-delivered writes, and
+`await writer.CloseAsync()` (also `await using` — the writer is
+`IAsyncDisposable`) flushes everything queued before returning. Each
+record keeps its stable request id through retries, so a timed-out
+resubmit deduplicates server-side. `AppendAsync`/`AppendEventAsync`/
+`AppendAllAsync` remain as the manual single-call forms:
+
+```csharp
+// One commit per call, completes directly with the ack:
+var appended = await writer.AppendAsync("order-42", new Order("order-42", 99));
+
+// One explicit commit for a group of records:
 await writer.AppendAllAsync(new[] { e1, e2 });
 ```
 
-Every append carries an idempotent `request_id` — retrying a timed-out
-append with the same identity deduplicates; reusing it with different
-contents is refused. Writers are epoch-fenced sessions: a second writer
-claiming `ingest` fences the first, so an ambiguous timeout can never
-double-commit under retry. `UseCompression` opts into LZ4; record
+Writers are epoch-fenced sessions: a second writer claiming `ingest`
+fences the first, and the sender reopens automatically — resubmitted
+records still carry their original request id, so an ambiguous timeout
+can never double-commit. `UseCompression` opts into LZ4; record
 `event_time_ns`/`ingest_time_ns` are `long` epoch nanoseconds,
 serialized as decimal strings on the wire; `TimeSpan` covers window and
 delay declarations.
@@ -496,7 +511,8 @@ explicit escape hatches for the same wire contract.
 | `RecordsAsync` `FetchAsync` `LoadAsync(start, sink)` | limit, cursor, `ReaderStart` | Committed history reads |
 | `WriterAsync` `ReaderAsync` `Subscribe` `Consumer` | name, options | Bound sessions + loops |
 | **Writing** | | |
-| `FeedWriter.AppendAsync(k, v)` `AppendEventAsync` `AppendAllAsync` | key, value, `FeedEvent` | Write completing on majority commit — `AppendResult` |
+| `FeedWriter.WriteAsync(k, v)` `WriteEventAsync` | key, value, `FeedEvent` | Always-async write — `Task<AppendResult>`, ack on majority commit; sender coalesces into batches (`Linger`, `MaxBatchRecords`, `Pending`, `CloseAsync`) |
+| `FeedWriter.AppendAsync(k, v)` `AppendEventAsync` `AppendAllAsync` | key, value, `FeedEvent` | Manual write completing on majority commit — `AppendResult` |
 | `SessionEpoch` `UseCompression` | — | Session + lifecycle |
 | **Reading** | | |
 | `FeedReader.FetchAsync(limit)` `AckAsync([cursor])` `CloseAsync`/`DisposeAsync` `SessionEpoch` | page bound, cursor | Manual durable-Reader loop |

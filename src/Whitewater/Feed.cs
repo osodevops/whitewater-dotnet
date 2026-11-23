@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Threading.Channels;
 using Whitewater.Internal;
 
 namespace Whitewater;
@@ -58,18 +59,39 @@ public sealed record FeedEvent<TKey, TValue>(
 
 /// <summary>A session-bound Writer with the feed's codecs applied —
 /// the session epoch and request identities stay inside the handle.</summary>
-public sealed class FeedWriter<TKey, TValue>
+public sealed class FeedWriter<TKey, TValue> : IAsyncDisposable
 {
-    private readonly WriterSessionClient _session;
+    private const int DefaultMaxBatchRecords = 256;
+    private static readonly TimeSpan DefaultLinger = TimeSpan.FromMilliseconds(5);
+    private static readonly TimeSpan WriteRetryBackoff = TimeSpan.FromMilliseconds(100);
+    private const int WriteMaxAttempts = 3;
+
+    private WriterSessionClient _session;
+    private readonly Func<CancellationToken, Task<WriterSessionClient>>? _reopen;
     private readonly ICodec<TKey> _keyCodec;
     private readonly ICodec<TValue> _valueCodec;
+    private readonly TimeSpan _linger;
+    private readonly int _maxBatchRecords;
+    private readonly Channel<PendingWrite> _writeQueue =
+        Channel.CreateBounded<PendingWrite>(4096);
+    private readonly object _writeGate = new();
+    private Task? _sender;
+    private bool _closed;
 
     internal FeedWriter(
-        WriterSessionClient session, ICodec<TKey> keyCodec, ICodec<TValue> valueCodec)
+        WriterSessionClient session,
+        ICodec<TKey> keyCodec,
+        ICodec<TValue> valueCodec,
+        Func<CancellationToken, Task<WriterSessionClient>>? reopen = null,
+        TimeSpan? linger = null,
+        int maxBatchRecords = DefaultMaxBatchRecords)
     {
         _session = session;
         _keyCodec = keyCodec;
         _valueCodec = valueCodec;
+        _reopen = reopen;
+        _linger = linger ?? DefaultLinger;
+        _maxBatchRecords = maxBatchRecords;
     }
 
     /// <summary>The session's fencing epoch.</summary>
@@ -77,7 +99,18 @@ public sealed class FeedWriter<TKey, TValue>
 
     /// <summary>Enable wire compression on subsequent appends.</summary>
     public FeedWriter<TKey, TValue> UseCompression(bool enabled = true)
-        => new(_session.UseCompression(enabled), _keyCodec, _valueCodec);
+        => new(_session.UseCompression(enabled), _keyCodec, _valueCodec,
+            _reopen, _linger, _maxBatchRecords);
+
+    /// <summary>Coalescing window before the first
+    /// <see cref="WriteAsync"/> — mirrors the Java
+    /// <c>.linger(Duration)</c> builder knob (default 5&nbsp;ms).</summary>
+    public FeedWriter<TKey, TValue> Linger(TimeSpan duration)
+        => new(_session, _keyCodec, _valueCodec, _reopen, duration, _maxBatchRecords);
+
+    /// <summary>Cap one coalesced commit (default 256).</summary>
+    public FeedWriter<TKey, TValue> MaxBatchRecords(int count)
+        => new(_session, _keyCodec, _valueCodec, _reopen, _linger, count);
 
     /// <summary>Encode one record through the bound codecs; request
     /// identity and event time auto-generate. For a keyless record or
@@ -114,6 +147,195 @@ public sealed class FeedWriter<TKey, TValue>
         var key = evt.Key is null ? null : _keyCodec.Encode(evt.Key);
         return (key, _valueCodec.Encode(evt.Value));
     }
+
+    /// <summary>The always-async write path: queues the record and
+    /// completes once the coalesced batch majority-commits — the
+    /// <see cref="AppendResult"/> ack. The Task is the callback
+    /// mechanism (<c>await</c>/<c>ContinueWith</c>), so no separate
+    /// callback overload exists. <see cref="AppendAsync"/>/
+    /// <see cref="AppendAllAsync"/> remain the manual forms.</summary>
+    public Task<AppendResult> WriteAsync(
+        TKey key, TValue value, CancellationToken ct = default)
+        => WriteEventAsync(new FeedEvent<TKey, TValue>(value, key), ct);
+
+    /// <summary>Queue one typed event for the coalescing sender — pin
+    /// <c>RequestId</c> for caller-driven retries (identical retries
+    /// dedupe server-side). Blocks only when the 4096-record queue is
+    /// full (backpressure).</summary>
+    public async Task<AppendResult> WriteEventAsync(
+        FeedEvent<TKey, TValue> evt, CancellationToken ct = default)
+    {
+        var (key, payload) = Encode(evt);
+        // Pin the stable request identity at enqueue: resubmits after a
+        // StaleSession reopen carry the same id.
+        var pending = new PendingWrite(
+            new WriterSessionClient.AppendInput(
+                key, payload, evt.RequestId ?? Guid.NewGuid(),
+                evt.EventTimeNs, evt.Metadata),
+            new TaskCompletionSource<AppendResult>(
+                TaskCreationOptions.RunContinuationsAsynchronously));
+        // Check-and-enqueue under the gate so a racing CloseAsync
+        // either fails the write or the sender drain provably sees it.
+        lock (_writeGate)
+        {
+            if (_closed)
+            {
+                throw new WhitewaterException(0, null, "whitewater: writer closed");
+            }
+            _sender ??= Task.Run(SenderLoop);
+        }
+        try
+        {
+            await _writeQueue.Writer.WriteAsync(pending, ct).ConfigureAwait(false);
+        }
+        catch (ChannelClosedException)
+        {
+            throw new WhitewaterException(0, null, "whitewater: writer closed");
+        }
+        return await pending.Result.Task.ConfigureAwait(false);
+    }
+
+    /// <summary>Queued-not-yet-delivered writes — diagnostics only.</summary>
+    public int Pending => _writeQueue.Reader.Count;
+
+    /// <summary>Flush queued writes, deliver them, then stop the
+    /// sender — writes queued before close still complete; later
+    /// writes fail.</summary>
+    public async Task CloseAsync()
+    {
+        lock (_writeGate)
+        {
+            _closed = true;
+            _writeQueue.Writer.TryComplete();
+        }
+        if (_sender is not null)
+        {
+            await _sender.ConfigureAwait(false);
+        }
+    }
+
+    /// <inheritdoc cref="CloseAsync"/>
+    public async ValueTask DisposeAsync() => await CloseAsync().ConfigureAwait(false);
+
+    private async Task SenderLoop()
+    {
+        var reader = _writeQueue.Reader;
+        var batch = new List<PendingWrite>(_maxBatchRecords);
+        // WaitToReadAsync returns false once the channel is completed
+        // and drained, so CloseAsync's TryComplete flushes everything.
+        while (await reader.WaitToReadAsync().ConfigureAwait(false))
+        {
+            if (!reader.TryRead(out var first))
+            {
+                continue;
+            }
+            batch.Add(first);
+            // Linger window: keep draining until the batch fills or
+            // the window expires.
+            using var linger = new CancellationTokenSource(_linger);
+            while (batch.Count < _maxBatchRecords)
+            {
+                try
+                {
+                    if (!await reader.WaitToReadAsync(linger.Token)
+                            .ConfigureAwait(false))
+                    {
+                        break;
+                    }
+                    while (batch.Count < _maxBatchRecords
+                           && reader.TryRead(out var next))
+                    {
+                        batch.Add(next);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+            await Deliver(batch).ConfigureAwait(false);
+            batch.Clear();
+        }
+    }
+
+    /// <summary>Post one append-batch commit with the Java parity
+    /// retry contract: StaleSession rebinds a fresh epoch and
+    /// resubmits, Unavailable/AmbiguousResult retry bounded-ly, a
+    /// definitive refusal fails the batch whole.</summary>
+    private async Task Deliver(List<PendingWrite> batch)
+    {
+        var inputs = new List<WriterSessionClient.AppendInput>(batch.Count);
+        foreach (var pending in batch)
+        {
+            inputs.Add(pending.Input);
+        }
+        Exception? lastError = null;
+        for (var attempt = 0; attempt < WriteMaxAttempts; attempt++)
+        {
+            try
+            {
+                var outcome = await _session
+                    .AppendBatchAsync(inputs)
+                    .ConfigureAwait(false);
+                if (outcome.Results.Count != batch.Count)
+                {
+                    lastError = new WhitewaterException(
+                        0, null,
+                        "whitewater: batch result did not cover every record");
+                    break;
+                }
+                for (var i = 0; i < batch.Count; i++)
+                {
+                    batch[i].Result.TrySetResult(outcome.Results[i]);
+                }
+                return;
+            }
+            catch (WhitewaterException.StaleSession error)
+            {
+                lastError = error;
+                if (_reopen is null)
+                {
+                    break;
+                }
+                try
+                {
+                    _session = await _reopen(CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception reopenError)
+                {
+                    lastError = reopenError;
+                    if (attempt + 1 < WriteMaxAttempts)
+                    {
+                        await Task.Delay(WriteRetryBackoff).ConfigureAwait(false);
+                    }
+                }
+            }
+            catch (Exception error) when (error
+                is WhitewaterException.Unavailable
+                or WhitewaterException.AmbiguousResult)
+            {
+                lastError = error;
+                if (attempt + 1 < WriteMaxAttempts)
+                {
+                    await Task.Delay(WriteRetryBackoff).ConfigureAwait(false);
+                }
+            }
+            catch (Exception error)
+            {
+                lastError = error;
+                break;
+            }
+        }
+        foreach (var pending in batch)
+        {
+            pending.Result.TrySetException(lastError!);
+        }
+    }
+
+    private sealed record PendingWrite(
+        WriterSessionClient.AppendInput Input,
+        TaskCompletionSource<AppendResult> Result);
 }
 
 /// <summary>A session-bound named Reader with the feed's codecs
@@ -361,17 +583,22 @@ public sealed class Feed<TKey, TValue>
         {
             // An existing Writer is reused as-is.
         }
-        var setup = await _client.OpenWriterSessionAsync(writerName, ct).ConfigureAwait(false);
-        var epoch = setup.Results.Count > 0
-            ? setup.Results[0].Data["session_epoch"]?.GetValue<long>() ?? 0
-            : 0;
-        if (epoch == 0)
+        async Task<WriterSessionClient> OpenSession(CancellationToken cancel)
         {
-            throw new InvalidOperationException(
-                $"open_writer_session returned no session_epoch for {writerName}");
+            var setup = await _client.OpenWriterSessionAsync(writerName, cancel).ConfigureAwait(false);
+            var openEpoch = setup.Results.Count > 0
+                ? setup.Results[0].Data["session_epoch"]?.GetValue<long>() ?? 0
+                : 0;
+            if (openEpoch == 0)
+            {
+                throw new InvalidOperationException(
+                    $"open_writer_session returned no session_epoch for {writerName}");
+            }
+            return _client.Writer(writerName, openEpoch);
         }
+        var session = await OpenSession(ct).ConfigureAwait(false);
         return new FeedWriter<TKey, TValue>(
-            _client.Writer(writerName, epoch), _keyCodec, _valueCodec);
+            session, _keyCodec, _valueCodec, OpenSession);
     }
 
     /// <summary>
