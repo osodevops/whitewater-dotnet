@@ -22,6 +22,14 @@ public sealed class WriterSessionClient
     /// <summary>The session's fencing epoch.</summary>
     public long SessionEpoch => _sessionEpoch;
 
+    internal Task ValidateWriteAsync(byte[]? key, byte[] payload, CancellationToken ct = default)
+    {
+        var feed = _transport.SchemaRegistry.FeedForWriter(_writer);
+        return feed == null
+            ? Task.CompletedTask
+            : _transport.SchemaRegistry.ValidateResourceWriteAsync(feed, key, payload, ct);
+    }
+
     public WriterSessionClient UseCompression(bool enabled = true) =>
         new(_transport, _writer, _sessionEpoch, enabled);
 
@@ -34,6 +42,10 @@ public sealed class WriterSessionClient
         IReadOnlyDictionary<string, byte[]>? metadata = null,
         CancellationToken ct = default)
     {
+        if (_transport.SchemaRegistry.FeedForWriter(_writer) is { } feed)
+        {
+            await _transport.SchemaRegistry.ValidateResourceWriteAsync(feed, key, payload, ct).ConfigureAwait(false);
+        }
         var body = Wire.AppendRequest(
             requestId ?? Guid.NewGuid(),
             _writer,
@@ -52,9 +64,14 @@ public sealed class WriterSessionClient
     public async Task<AppendBatchResult> AppendBatchAsync(
         IReadOnlyList<AppendInput> records, CancellationToken ct = default)
     {
+        var feed = _transport.SchemaRegistry.FeedForWriter(_writer);
         var array = new JsonArray();
         foreach (var record in records)
         {
+            if (feed != null)
+            {
+                await _transport.SchemaRegistry.ValidateResourceWriteAsync(feed, record.Key, record.Payload, ct).ConfigureAwait(false);
+            }
             var body = Wire.AppendRequest(
                 record.RequestId ?? Guid.NewGuid(),
                 _writer,

@@ -23,6 +23,7 @@ internal sealed class Transport
     private readonly IReadOnlyList<Uri> _endpoints;
     private readonly HttpClient _http;
     private int _next;
+    public SchemaRegistry SchemaRegistry { get; }
 
     public Transport(IReadOnlyList<Uri> endpoints, string apiKey, TimeSpan timeout)
     {
@@ -34,6 +35,7 @@ internal sealed class Transport
         _http = new HttpClient { Timeout = timeout };
         _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         _http.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+        SchemaRegistry = new SchemaRegistry(this);
     }
 
     private Uri Endpoint()

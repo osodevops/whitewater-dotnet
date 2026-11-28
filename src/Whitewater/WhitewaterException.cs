@@ -57,6 +57,18 @@ public class WhitewaterException : Exception
         public AmbiguousResult(int status, string? code, string message) : base(status, code, message) { }
     }
 
+    /// <summary>Client-side schema definition, compatibility, or payload validation failed.</summary>
+    public sealed class SchemaValidation : WhitewaterException
+    {
+        public IReadOnlyList<string> Violations { get; }
+
+        public SchemaValidation(string message, IReadOnlyList<string>? violations = null)
+            : base(422, "schema.validation_failed", message)
+        {
+            Violations = violations ?? new[] { message };
+        }
+    }
+
     private static readonly HashSet<string> LeaseCodes = new()
     {
         "lease.busy", "lease.stale_lease", "lease.capacity",

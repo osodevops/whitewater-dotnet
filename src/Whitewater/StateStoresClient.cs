@@ -26,6 +26,10 @@ public sealed class StateStoresClient
         StateStore spec, string? source = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(spec);
+        if (SchemaRegistry.IsReservedStoreName(spec.Name))
+        {
+            throw new ArgumentException($"{SchemaRegistry.StoreName} is an internal schema registry store and cannot be registered directly");
+        }
         if (source == null && spec.NamedKeys.Any(k => k.Extractor != null))
         {
             throw new ArgumentException(

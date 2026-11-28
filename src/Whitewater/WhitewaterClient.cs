@@ -320,7 +320,71 @@ public sealed class WhitewaterClient
     /// <summary><c>CREATE WRITER &lt;name&gt; TO &lt;feed&gt;</c></summary>
     internal Task<ControlExecution> CreateWriterAsync(
         string name, string feed, CancellationToken ct = default)
-        => WclAsync($"CREATE WRITER {Resource(name)} TO {Dotted(feed)}", ct);
+    {
+        var rName = Resource(name);
+        var fName = Dotted(feed);
+        _transport.SchemaRegistry.RegisterWriterFeed(rName, fName);
+        return WclAsync($"CREATE WRITER {rName} TO {fName}", ct);
+    }
+
+    public SchemaRegistry Schemas => _transport.SchemaRegistry;
+
+    public Task<SchemaEntry> UpdateSchemaAsync(
+        string resource,
+        string definition,
+        SchemaTarget target,
+        SchemaType type,
+        SchemaCompatibility? compatibility = null,
+        CancellationToken ct = default)
+        => _transport.SchemaRegistry.UpdateSchemaAsync(resource, definition, target, type, compatibility, ct);
+
+    public Task<SchemaEntry?> GetSchemaAsync(
+        string resource, SchemaTarget target, CancellationToken ct = default)
+        => _transport.SchemaRegistry.GetSchemaAsync(resource, target, ct);
+
+    public Task<IReadOnlyList<SchemaEntry>> ListSchemasAsync(CancellationToken ct = default)
+        => _transport.SchemaRegistry.ListSchemasAsync(ct);
+
+    public Task<SchemaCompatibilityResult> CheckSchemaCompatibilityAsync(
+        string resource,
+        string definition,
+        SchemaTarget target,
+        SchemaType type,
+        CancellationToken ct = default)
+        => _transport.SchemaRegistry.CheckCompatibilityAsync(resource, definition, target, type, ct);
+
+    public Task<SchemaEntry> UpdateSchemaCompatibilityAsync(
+        string resource,
+        SchemaTarget target,
+        SchemaCompatibility compatibility,
+        CancellationToken ct = default)
+        => _transport.SchemaRegistry.UpdateCompatibilityAsync(resource, target, compatibility, ct);
+
+    public Task<SchemaEntry> LinkSchemaAsync(
+        string sourceResource,
+        SchemaTarget sourceTarget,
+        string linkedResource,
+        SchemaTarget linkedTarget,
+        CancellationToken ct = default)
+        => _transport.SchemaRegistry.LinkSchemaAsync(sourceResource, sourceTarget, linkedResource, linkedTarget, ct);
+
+    public async Task<SchemaEntry> ReplicateSchemaToAsync(
+        WhitewaterClient targetClient,
+        string sourceCluster,
+        string resource,
+        SchemaTarget target,
+        CancellationToken ct = default)
+    {
+        var entry = await GetSchemaAsync(resource, target, ct).ConfigureAwait(false)
+            ?? throw new WhitewaterException.Refused(404, "schema.not_found", $"Schema not found for {resource}");
+        return await targetClient.Schemas.ReplicateEntryAsync(entry, sourceCluster, ct).ConfigureAwait(false);
+    }
+
+    public Task<bool> RemoveSchemaAsync(
+        string resource, SchemaTarget target, CancellationToken ct = default)
+        => _transport.SchemaRegistry.RemoveSchemaAsync(resource, target, ct);
+
+    public void RefreshSchemas() => _transport.SchemaRegistry.RefreshCache();
 
     /// <summary><c>CREATE READER &lt;name&gt; FROM &lt;feed&gt; [START AT &lt;start&gt;]</c>
     /// (default BEGINNING).</summary>

@@ -58,8 +58,14 @@ public sealed class StateStore
     /// <summary>An unbound declaration spec for <see cref="StateStoresClient.DefineAsync"/>.</summary>
     public static StateStore Named(string name) => new(null, WhitewaterClient.DottedName(name));
 
-    internal static StateStore Bound(Transport transport, string name) =>
-        new(transport, WhitewaterClient.DottedName(name));
+    internal static StateStore Bound(Transport transport, string name)
+    {
+        if (SchemaRegistry.IsReservedStoreName(name))
+        {
+            throw new ArgumentException($"{SchemaRegistry.StoreName} is an internal schema registry store; use UpdateSchemaAsync / GetSchemaAsync / ListSchemasAsync");
+        }
+        return new(transport, WhitewaterClient.DottedName(name));
+    }
 
     /// <summary>The store's dotted name.</summary>
     public string Name { get; }
@@ -224,6 +230,7 @@ public sealed class StateStore
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(payload);
+        await BoundTransport.SchemaRegistry.ValidateResourceWriteAsync(Name, key, payload, ct).ConfigureAwait(false);
         var op = new JsonObject
         {
             ["kind"] = "put_row",

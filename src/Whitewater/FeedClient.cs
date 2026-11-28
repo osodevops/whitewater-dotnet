@@ -81,6 +81,7 @@ public sealed class FeedClient
     public async Task<AppendResult> AppendAsync(
         string feed, FeedAppend record, CancellationToken ct = default)
     {
+        await _transport.SchemaRegistry.ValidateResourceWriteAsync(feed, record.Key, record.Payload, ct).ConfigureAwait(false);
         var body = Wire.FeedAppendRequest(feed, record);
         if (_compression) body["use_compression"] = true;
         return Wire.AppendResultOf(await _transport

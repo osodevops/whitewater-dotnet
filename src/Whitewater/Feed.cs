@@ -262,13 +262,24 @@ public sealed class FeedWriter<TKey, TValue> : IAsyncDisposable
     /// retry contract: StaleSession rebinds a fresh epoch and
     /// resubmits, Unavailable/AmbiguousResult retry bounded-ly, a
     /// definitive refusal fails the batch whole.</summary>
-    private async Task Deliver(List<PendingWrite> batch)
+    private async Task Deliver(List<PendingWrite> rawBatch)
     {
-        var inputs = new List<WriterSessionClient.AppendInput>(batch.Count);
-        foreach (var pending in batch)
+        var batch = new List<PendingWrite>(rawBatch.Count);
+        var inputs = new List<WriterSessionClient.AppendInput>(rawBatch.Count);
+        foreach (var pending in rawBatch)
         {
-            inputs.Add(pending.Input);
+            try
+            {
+                await _session.ValidateWriteAsync(pending.Input.Key, pending.Input.Payload).ConfigureAwait(false);
+                batch.Add(pending);
+                inputs.Add(pending.Input);
+            }
+            catch (Exception ex)
+            {
+                pending.Result.TrySetException(ex);
+            }
         }
+        if (batch.Count == 0) return;
         Exception? lastError = null;
         for (var attempt = 0; attempt < WriteMaxAttempts; attempt++)
         {
