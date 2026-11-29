@@ -363,37 +363,81 @@ internal static class Program
             long bytesRead = 0;
             string? after = null;
             int step = 0;
-            while (count < records)
+            async Task<(int Count, string? NextCur, HttpResponseMessage Resp, Stream Stream)> StartPageAsync(string? cur)
             {
-                string reqJson = after == null
+                string reqJson = cur == null
                     ? JsonSerializer.Serialize(new { feed = fullFeed, limit = pageLimit })
-                    : JsonSerializer.Serialize(new { feed = fullFeed, after, limit = pageLimit });
-                using var req = new HttpRequestMessage(HttpMethod.Post, eps[step++ % eps.Length] + "/v1/readers/temporary/fetch")
+                    : JsonSerializer.Serialize(new { feed = fullFeed, after = cur, limit = pageLimit });
+                var req = new HttpRequestMessage(HttpMethod.Post, eps[Interlocked.Increment(ref step) % eps.Length] + "/v1/readers/temporary/fetch")
                 {
                     Content = new StringContent(reqJson, Encoding.UTF8, "application/json")
                 };
                 req.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/vnd.whitewater.frames"));
-                using var resp = await http.SendAsync(req);
-                byte[] buf = await resp.Content.ReadAsByteArrayAsync();
-                if (buf.Length < 8) break;
-                int pageCount = (int)BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(0, 4));
-                int nextLen = (int)BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(4, 4));
-                if (pageCount == 0) break;
-                string? nextCur = nextLen > 0 ? Encoding.Latin1.GetString(buf, 8, nextLen) : null;
-                int pos = 8 + nextLen;
-                for (int i = 0; i < pageCount; i++)
+                var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
+                var st = await resp.Content.ReadAsStreamAsync();
+                byte[] hdr = new byte[8];
+                int got = 0;
+                while (got < 8)
                 {
-                    int curLen = (int)BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(pos, 4));
-                    pos += 4 + curLen;
-                    int frameLen = (int)BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(pos, 4));
-                    pos += 4;
-                    bytesRead += BinaryPrimitives.ReadUInt32BigEndian(buf.AsSpan(pos + 68, 4));
-                    pos += frameLen;
+                    int n = await st.ReadAsync(hdr.AsMemory(got, 8 - got));
+                    if (n <= 0) break;
+                    got += n;
                 }
-                count += pageCount;
-                if (string.IsNullOrEmpty(nextCur) || nextCur == after) break;
-                after = nextCur;
+                if (got < 8) { resp.Dispose(); return (0, null, resp, st); }
+                int pageCount = (int)BinaryPrimitives.ReadUInt32LittleEndian(hdr.AsSpan(0, 4));
+                int nextLen = (int)BinaryPrimitives.ReadUInt32LittleEndian(hdr.AsSpan(4, 4));
+                if (pageCount == 0) { resp.Dispose(); return (0, null, resp, st); }
+                byte[] nextB = new byte[nextLen];
+                int gotNext = 0;
+                while (gotNext < nextLen)
+                {
+                    int n = await st.ReadAsync(nextB.AsMemory(gotNext, nextLen - gotNext));
+                    if (n <= 0) break;
+                    gotNext += n;
+                }
+                string? nextCur = nextLen > 0 ? Encoding.Latin1.GetString(nextB) : null;
+                return (pageCount, nextCur, resp, st);
             }
+
+            var drainTasks = new List<Task<long>>();
+            var curTask = StartPageAsync(null);
+            while (count < records && curTask != null)
+            {
+                var (pageCount, nextCur, resp, st) = await curTask;
+                if (pageCount == 0) break;
+                Task<(int, string?, HttpResponseMessage, Stream)>? nextTask = null;
+                if (!string.IsNullOrEmpty(nextCur) && nextCur != after && (count + pageCount) < records)
+                {
+                    nextTask = StartPageAsync(nextCur);
+                }
+                int pc = pageCount;
+                drainTasks.Add(Task.Run(async () =>
+                {
+                    using (resp)
+                    using (st)
+                    {
+                        using var ms = new MemoryStream(pc * 1100);
+                        await st.CopyToAsync(ms);
+                        byte[] tail = ms.GetBuffer();
+                        int pos = 0;
+                        long b = 0;
+                        for (int i = 0; i < pc; i++)
+                        {
+                            int curLen = (int)BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(pos, 4));
+                            pos += 4 + curLen;
+                            int frameLen = (int)BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(pos, 4));
+                            pos += 4;
+                            b += BinaryPrimitives.ReadUInt32BigEndian(tail.AsSpan(pos + 68, 4));
+                            pos += frameLen;
+                        }
+                        return b;
+                    }
+                }));
+                count += pageCount;
+                after = nextCur;
+                curTask = nextTask;
+            }
+            foreach (var dt in drainTasks) bytesRead += await dt;
             double sec = sw.Elapsed.TotalSeconds;
             Console.WriteLine("BENCH_RESULT " + JsonSerializer.Serialize(new {
                 system = "whitewater-dotnet", mode = "read", records = count,
