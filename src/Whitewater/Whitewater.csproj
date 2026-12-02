@@ -8,6 +8,7 @@
     <RootNamespace>Whitewater</RootNamespace>
     <PackageId>Whitewater.Client</PackageId>
     <Version>0.1.0</Version>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <Description>
       Whitewater SDK for .NET: Admin (WCL), Writer, Reader, and
       Subscription member clients over the whitewater-protocol wire

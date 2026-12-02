@@ -541,3 +541,7 @@ explicit escape hatches for the same wire contract.
 | `WclAsync(script)` `CommandsAsync([...])` `WriterSessionClient` `ReaderSessionClient` `SubscriptionMemberClient` `Store.Raw` | script, raw commands | Byte-level wire access |
 | `WhitewaterException` | `Code` | `.Refused` `.StaleSession` `.AmbiguousResult` `.Conflict` `.Unavailable` `.LeaseConflict` |
 | `Whitewater.Testing.FakeRiverbed` | — | Loopback wire-contract test double |
+
+## License
+
+Apache-2.0 — Copyright 2026 Finnstream Oy. See [LICENSE](LICENSE).
