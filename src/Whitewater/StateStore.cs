@@ -226,7 +226,8 @@ public sealed class StateStore
         byte[] payload,
         IReadOnlyDictionary<string, object?>? named = null,
         Guid? mutationId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyDictionary<string, byte[]>? metadata = null)
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(payload);
@@ -240,6 +241,15 @@ public sealed class StateStore
         if (named is { Count: > 0 })
         {
             op["named"] = Wire.NamedValues(named);
+        }
+        if (metadata is { Count: > 0 })
+        {
+            var wireMetadata = new JsonObject();
+            foreach (var pair in metadata)
+            {
+                wireMetadata[pair.Key] = Convert.ToBase64String(pair.Value);
+            }
+            op["metadata_base64"] = wireMetadata;
         }
         var body = new JsonObject
         {
@@ -293,7 +303,9 @@ public sealed class StateStore
             key,
             Convert.FromBase64String(response["payload_base64"]!.GetValue<string>()),
             string.IsNullOrEmpty(cursor) ? null : cursor,
-            Wire.StoreFreshnessOf(response));
+            Wire.StoreFreshnessOf(response),
+            Wire.RowMetadataOf(response),
+            Wire.RowUpdatedAtNsOf(response));
     }
 
     /// <summary>

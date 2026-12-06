@@ -303,7 +303,51 @@ internal static class Wire
             Convert.FromBase64String(node?["key_base64"]?.GetValue<string>() ?? ""),
             Convert.FromBase64String(node?["payload_base64"]?.GetValue<string>() ?? ""),
             string.IsNullOrEmpty(cursor) ? null : cursor,
-            freshness);
+            freshness,
+            RowMetadataOf(node),
+            RowUpdatedAtNsOf(node));
+    }
+
+    /// <summary>Parses a row's optional metadata_base64 object, tolerating
+    /// servers that predate the field; null when absent.</summary>
+    public static IReadOnlyDictionary<string, byte[]>? RowMetadataOf(JsonNode? node)
+    {
+        if (node?["metadata_base64"] is not JsonObject metadata)
+        {
+            return null;
+        }
+        var result = new Dictionary<string, byte[]>();
+        foreach (var pair in metadata)
+        {
+            if (pair.Value is JsonValue value && value.TryGetValue<string>(out var text))
+            {
+                result[pair.Key] = Convert.FromBase64String(text);
+            }
+        }
+        return result.Count > 0 ? result : null;
+    }
+
+    /// <summary>Parses the row write time from its decimal-string (or numeric)
+    /// JSON form, tolerating servers that predate the field; zero when absent.</summary>
+    public static long RowUpdatedAtNsOf(JsonNode? node)
+    {
+        var value = node?["updated_at_ns"];
+        if (value is null)
+        {
+            return 0;
+        }
+        if (value is JsonValue scalar)
+        {
+            if (scalar.TryGetValue<long>(out var number))
+            {
+                return number;
+            }
+            if (scalar.TryGetValue<string>(out var text) && long.TryParse(text, out var parsed))
+            {
+                return parsed;
+            }
+        }
+        return 0;
     }
 
     public static StoreRows StoreRowsOf(JsonNode? node)

@@ -7,7 +7,9 @@ public sealed record Row<TKey, TValue>(
     TKey Key,
     TValue Value,
     string? AppliedCursor = null,
-    StoreFreshness? Freshness = null);
+    StoreFreshness? Freshness = null,
+    IReadOnlyDictionary<string, byte[]>? Metadata = null,
+    long UpdatedAtNs = 0);
 
 /// <summary>A named-key lookup result: typed rows plus the serving
 /// replica's freshness evidence.</summary>
@@ -137,15 +139,20 @@ public sealed class Store<TKey, TValue>
             _keyCodec.Encode(key), _valueCodec.Encode(value),
             singleSecondaryKey, mutationId, ct);
 
+    /// <summary>Insert or replace one row; <paramref name="metadata"/> carries
+    /// optional record Metadata — the same writer-supplied key/value bytes Feed
+    /// records accept. A put replaces the row wholesale: pass the metadata the
+    /// row should keep, or null to write the row without metadata.</summary>
     public Task<MutationResult> PutAsync(
         TKey key,
         TValue value,
         IReadOnlyDictionary<string, object?>? named = null,
         Guid? mutationId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyDictionary<string, byte[]>? metadata = null)
         => _store.PutAsync(
             _keyCodec.Encode(key), _valueCodec.Encode(value),
-            named, mutationId, ct);
+            named, mutationId, ct, metadata);
 
     /// <summary>Primary-key read, decoded through the bound codecs;
     /// null when absent. <paramref name="strict"/> bounded-waits for the
@@ -270,7 +277,7 @@ public sealed class Store<TKey, TValue>
 
     private Row<TKey, TValue> DecodeRow(StoreRow row)
         => new(_keyCodec.Decode(row.Key), _valueCodec.Decode(row.Payload),
-            row.AppliedCursor, row.Freshness);
+            row.AppliedCursor, row.Freshness, row.Metadata, row.UpdatedAtNs);
 
     private IReadOnlyList<Row<TKey, TValue>> DecodeRows(IReadOnlyList<StoreRow> rows)
     {
@@ -330,8 +337,9 @@ public sealed class Store<TKey, TValue, TKeySet> where TKeySet : IStoreKeySet, n
         TValue value,
         IReadOnlyDictionary<string, object?>? named = null,
         Guid? mutationId = null,
-        CancellationToken ct = default)
-        => _store.PutAsync(key, value, named, mutationId, ct);
+        CancellationToken ct = default,
+        IReadOnlyDictionary<string, byte[]>? metadata = null)
+        => _store.PutAsync(key, value, named, mutationId, ct, metadata);
 
     public Task<Row<TKey, TValue>?> GetAsync(TKey key, bool strict = false, TimeSpan? wait = null, CancellationToken ct = default)
         => _store.GetAsync(key, strict, wait, ct);
