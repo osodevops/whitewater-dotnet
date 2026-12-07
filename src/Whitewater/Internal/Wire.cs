@@ -305,7 +305,9 @@ internal static class Wire
             string.IsNullOrEmpty(cursor) ? null : cursor,
             freshness,
             RowMetadataOf(node),
-            RowUpdatedAtNsOf(node));
+            RowLongOf(node, "created_at_ns"),
+            RowLongOf(node, "updated_at_ns"),
+            RowLongOf(node, "update_count"));
     }
 
     /// <summary>Parses a row's optional metadata_base64 object, tolerating
@@ -329,9 +331,9 @@ internal static class Wire
 
     /// <summary>Parses the row write time from its decimal-string (or numeric)
     /// JSON form, tolerating servers that predate the field; zero when absent.</summary>
-    public static long RowUpdatedAtNsOf(JsonNode? node)
+    public static long RowLongOf(JsonNode? node, string field)
     {
-        var value = node?["updated_at_ns"];
+        var value = node?[field];
         if (value is null)
         {
             return 0;

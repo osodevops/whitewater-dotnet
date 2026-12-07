@@ -9,7 +9,9 @@ public sealed record Row<TKey, TValue>(
     string? AppliedCursor = null,
     StoreFreshness? Freshness = null,
     IReadOnlyDictionary<string, byte[]>? Metadata = null,
-    long UpdatedAtNs = 0);
+    long CreatedAtNs = 0,
+    long UpdatedAtNs = 0,
+    long UpdateCount = 0);
 
 /// <summary>A named-key lookup result: typed rows plus the serving
 /// replica's freshness evidence.</summary>
@@ -277,7 +279,7 @@ public sealed class Store<TKey, TValue>
 
     private Row<TKey, TValue> DecodeRow(StoreRow row)
         => new(_keyCodec.Decode(row.Key), _valueCodec.Decode(row.Payload),
-            row.AppliedCursor, row.Freshness, row.Metadata, row.UpdatedAtNs);
+            row.AppliedCursor, row.Freshness, row.Metadata, row.CreatedAtNs, row.UpdatedAtNs, row.UpdateCount);
 
     private IReadOnlyList<Row<TKey, TValue>> DecodeRows(IReadOnlyList<StoreRow> rows)
     {

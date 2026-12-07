@@ -228,7 +228,9 @@ public sealed record StoreRow(
     string? AppliedCursor = null,
     StoreFreshness? Freshness = null,
     IReadOnlyDictionary<string, byte[]>? Metadata = null,
-    long UpdatedAtNs = 0);
+    long CreatedAtNs = 0,
+    long UpdatedAtNs = 0,
+    long UpdateCount = 0);
 
 /// <summary>A named-key lookup result: every primary row the value
 /// points at plus the serving replica's freshness evidence.</summary>

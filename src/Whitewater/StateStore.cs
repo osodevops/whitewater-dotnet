@@ -305,7 +305,9 @@ public sealed class StateStore
             string.IsNullOrEmpty(cursor) ? null : cursor,
             Wire.StoreFreshnessOf(response),
             Wire.RowMetadataOf(response),
-            Wire.RowUpdatedAtNsOf(response));
+            Wire.RowLongOf(response, "created_at_ns"),
+            Wire.RowLongOf(response, "updated_at_ns"),
+            Wire.RowLongOf(response, "update_count"));
     }
 
     /// <summary>
