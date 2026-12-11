@@ -35,7 +35,9 @@ public sealed record ServerFeedback(
     int RetryAfterMs,
     long MaxFrameBytes,
     bool HotKey = false,
-    long RouteEpoch = 0);
+    long RouteEpoch = 0,
+    long QueueDepth = 0,
+    long CommitLatencyUs = 0);
 
 public sealed record AppendResult(
     Guid MessageId,
