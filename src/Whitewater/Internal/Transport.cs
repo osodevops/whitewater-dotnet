@@ -24,6 +24,7 @@ internal sealed class Transport
     private readonly HttpClient _http;
     private int _next;
     public SchemaRegistry SchemaRegistry { get; }
+    public IReadOnlyList<Uri> Endpoints => _endpoints;
 
     public Transport(IReadOnlyList<Uri> endpoints, string apiKey, TimeSpan timeout)
     {
@@ -51,10 +52,13 @@ internal sealed class Transport
     }
 
     public async Task<JsonNode?> PostAsync(string path, JsonNode body, CancellationToken ct = default)
+        => await PostOnAsync(Endpoint(), path, body, ct).ConfigureAwait(false);
+
+    public async Task<JsonNode?> PostOnAsync(Uri target, string path, JsonNode body, CancellationToken ct = default)
     {
         return await RoundTrip(() =>
         {
-            var request = new HttpRequestMessage(HttpMethod.Post, new Uri(Endpoint(), path))
+            var request = new HttpRequestMessage(HttpMethod.Post, new Uri(target, path))
             {
                 Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
             };

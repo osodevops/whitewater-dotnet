@@ -87,7 +87,8 @@ internal static class Wire
             node?["pressure"]?.GetValue<double>() ?? 0.0,
             node?["retry_after_ms"]?.GetValue<int>() ?? 0,
             node?["max_frame_bytes"]?.GetValue<long>() ?? 0,
-            node?["hot_key"]?.GetValue<bool>() ?? false);
+            node?["hot_key"]?.GetValue<bool>() ?? false,
+            node?["route_epoch"]?.GetValue<long>() ?? 0);
     }
 
     public static AppendResult AppendResultOf(JsonNode? node)

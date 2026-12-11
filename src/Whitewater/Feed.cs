@@ -597,15 +597,16 @@ public sealed class Feed<TKey, TValue>
         async Task<WriterSessionClient> OpenSession(CancellationToken cancel)
         {
             var setup = await _client.OpenWriterSessionAsync(writerName, cancel).ConfigureAwait(false);
-            var openEpoch = setup.Results.Count > 0
-                ? setup.Results[0].Data["session_epoch"]?.GetValue<long>() ?? 0
-                : 0;
+            var data = setup.Results.Count > 0 ? setup.Results[0].Data : null;
+            var openEpoch = data?["session_epoch"]?.GetValue<long>() ?? 0;
             if (openEpoch == 0)
             {
                 throw new InvalidOperationException(
                     $"open_writer_session returned no session_epoch for {writerName}");
             }
-            return _client.Writer(writerName, openEpoch);
+            var sessionClient = _client.Writer(writerName, openEpoch);
+            sessionClient.ApplyRouteNode(data);
+            return sessionClient;
         }
         var session = await OpenSession(ct).ConfigureAwait(false);
         return new FeedWriter<TKey, TValue>(
