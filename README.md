@@ -357,7 +357,7 @@ await foreach (var r in store.IterateAsync()) Export(r); // primary-key order
 evidence — `strict` bounded-waits for the replica to apply its
 committed frontier rather than answering stale. The byte-level
 `domain.StateStore(name)` facade remains for raw access. See
-[docs/stores.md](docs/stores.md) for the full store guide.
+[docs/stores.md](docs/stores.md) for the full store guide. Every returned row also exposes optional record Metadata plus built-in lifecycle counters (`row.Metadata`, `row.CreatedAtNs`, `row.UpdatedAtNs`, and `row.UpdateCount`).
 
 ## Working with Pipes
 

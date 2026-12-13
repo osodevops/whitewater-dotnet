@@ -5,6 +5,11 @@ RF3-replicated, Fjall-backed, and queryable from any Node. The SDK's
 `StateStore` is a thin facade over it: it holds no rows, keeps no local
 projection, and every operation is an HTTP call with freshness evidence.
 
+## Declaring
+
+Stores live inside Domains like Feeds do — declare through the Domain
+handle and every name resolves inside it:
+
 ```csharp
 var accounts = await client.GetDomainAsync("accounts");
 
@@ -21,7 +26,19 @@ var same = accounts.StateStore("employees");
 are declared at creation; at most `StateStore.MaxNamedKeys` (10). Adding
 a key to an existing store has no effect server-side.
 
-## Writing & `AbstractStoreKeySet`
+## Binding a typed facade
+
+The store carries raw bytes on the wire; `Codecs` decide what your
+application sees (`accounts.Store(name, Codecs.Json<Employee>())` or
+`accounts.StateStore(name)` for raw/UTF-8 access).
+
+### Schema codecs — protobuf and Avro
+
+The Riverbed is bytes-only, so schema formats are a client-side
+concern: pass `Codecs.Protobuf<T>()` or `Codecs.Avro<T>()` when binding
+`accounts.Store(name, valueCodec)`.
+
+## Writing & `StoreKeySet`
 
 Define a typed `AbstractStoreKeySet` subclass once for your store's secondary keys so every `PutAsync` is strongly typed, or use inline builders / dictionaries:
 
@@ -75,6 +92,9 @@ await store.PutAsync("user-1", "profile-1"u8.ToArray(),
         ["note"] = null,
     });
 await store.DeleteAsync("user-1");                      // mutationId generated
+await store.PutAsync("user-1"u8.ToArray(), "profile-1"u8.ToArray(),
+    named: new Dictionary<string, object?> { ["department"] = "eng" },
+    metadata: new Dictionary<string, byte[]> { ["trace"] = "t-1"u8.ToArray() }); // optional row Metadata
 await store.DeleteAsync("user-1", stableMutationUuid);
 ```
 
@@ -98,6 +118,10 @@ await store.DeleteAsync("user-1", stableMutationUuid);
 ```csharp
 var row = await store.GetAsync("user-1");                // StoreRow | null
 row.Payload;                                               // byte[]
+row.Metadata;               // IReadOnlyDictionary<string, byte[]>? optional row Metadata
+row.CreatedAtNs;            // long Unix epoch ns when first created
+row.UpdatedAtNs;            // long Unix epoch ns of last mutation
+row.UpdateCount;            // long monotonic write count (1 on create)
 row.Freshness;              // AppliedSeq / CommittedSeq / Behind / ServedBy
 
 var result = await store.GetByAsync("department", "eng");

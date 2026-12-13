@@ -18,6 +18,43 @@ var ops = await client.GetDomainAsync("ops");
 // ops.orders.sub. For cross-Domain endpoints, see §8.
 ```
 
+## Names live inside Domains
+
+A Pipe is always declared inside one Domain — but its Subscription
+source, output Feed, lookup Store, and quarantine Feed may live in
+**other** Domains. Plain string arguments resolve inside the Pipe's
+owning Domain; a cross-Domain endpoint is passed as a **handle** — a
+`Feed`/`Store`/`StateStore`/`SubscriptionRef` from the other Domain,
+or `Scoped.Absolute("name")`. Handles carry their absolute name, so a
+cross-Domain reference is explicit in the code, never guessed from a
+dotted string:
+
+```csharp
+var purchasing = await client.GetDomainAsync("purchasing");
+var warehouse = await client.GetDomainAsync("warehouse");
+
+// purchasing declares the Pipe; its source is in-domain ("fulfil" →
+// purchasing.fulfil) while the output feed lives in warehouse.
+await purchasing.DefineForwardPipeAsync(
+    "relay", "fulfil", warehouse.Feed("inbound"));
+// → DEFINE PIPE purchasing.relay FROM purchasing.fulfil
+//     TO FEED warehouse.inbound
+
+// Or the pull shape — warehouse owns the Pipe and draws from
+// purchasing's Subscription:
+await warehouse.DefineForwardPipeAsync(
+    "pull", purchasing.Subscription("fulfil"), "inbound");
+// → DEFINE PIPE warehouse.pull FROM purchasing.fulfil
+//     TO FEED warehouse.inbound
+
+// Scoped.Absolute is the handle-free explicit form:
+await purchasing.DefineEnrichPipeAsync(
+    "enrich", "fulfil", "orders.enriched",
+    Scoped.Absolute("crm.customers"),
+    PipeOperation.Enrich(Extractor.RecordKey(), onMiss: EnrichMiss.Drop),
+    quarantineFeed: null);
+```
+
 ## 1. Prerequisites: subscriptions and stores
 
 Every Pipe names a **Subscription** — the durable delivery lease it pulls
@@ -133,51 +170,14 @@ var all = await ops.PipesAsync();
 `Describe` returns `stage` (`declared`/`paused`), the opaque `Operation`
 node, and output Feed/Store IDs.
 
-## 6. Pipes that cross Domains
-
-A Pipe is always declared inside one Domain — but its Subscription
-source, output Feed, lookup Store, and quarantine Feed may live in
-**other** Domains. Plain string arguments resolve inside the Pipe's
-owning Domain; a cross-Domain endpoint is passed as a **handle** — a
-`Feed`/`Store`/`StateStore`/`SubscriptionRef` from the other Domain,
-or `Scoped.Absolute("name")`. Handles carry their absolute name, so a
-cross-Domain reference is explicit in the code, never guessed from a
-dotted string:
-
-```csharp
-var purchasing = await client.GetDomainAsync("purchasing");
-var warehouse = await client.GetDomainAsync("warehouse");
-
-// purchasing declares the Pipe; its source is in-domain ("fulfil" →
-// purchasing.fulfil) while the output feed lives in warehouse.
-await purchasing.DefineForwardPipeAsync(
-    "relay", "fulfil", warehouse.Feed("inbound"));
-// → DEFINE PIPE purchasing.relay FROM purchasing.fulfil
-//     TO FEED warehouse.inbound
-
-// Or the pull shape — warehouse owns the Pipe and draws from
-// purchasing's Subscription:
-await warehouse.DefineForwardPipeAsync(
-    "pull", purchasing.Subscription("fulfil"), "inbound");
-// → DEFINE PIPE warehouse.pull FROM purchasing.fulfil
-//     TO FEED warehouse.inbound
-
-// Scoped.Absolute is the handle-free explicit form:
-await purchasing.DefineEnrichPipeAsync(
-    "enrich", "fulfil", "orders.enriched",
-    Scoped.Absolute("crm.customers"),
-    PipeOperation.Enrich(Extractor.RecordKey(), onMiss: EnrichMiss.Drop),
-    quarantineFeed: null);
-```
-
-## 7. Watching demand
+## 6. Watching demand
 
 ```csharp
 var demand = await client.DemandPipesAsync();
 foreach (var row in demand.Rows) Console.WriteLine($"{row.Name} {row.Stage}");
 ```
 
-## 8. Failure semantics
+## 7. Failure semantics
 
 - Declarations commit atomically inside a `CommandsAsync` batch — submit
   subscription + `define_pipe` in one batch to apply both or neither.

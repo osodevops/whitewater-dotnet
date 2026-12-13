@@ -47,7 +47,7 @@ Keys, payloads, and metadata values are base64 `byte[]`;
 `event_time_ns`/`ingest_time_ns` are `long` nanoseconds on decimal
 strings. Cursors stay opaque strings.
 
-## Resource management — the Domain is the front door
+## Resource management — two doors, one room
 
 `WclAsync(script)` sends raw WCL to `POST /v1/admin/wcl`. The typed
 methods are thin builders over it —
@@ -118,7 +118,6 @@ await shop.DropFeedAsync("orders");                  // DROP FEED shop.orders;
 Every name is resolved inside the Domain — `shop.DropFeedAsync("orders")`
 drops `shop.orders`. Passing a name already prefixed with the Domain
 (`"shop.orders"`) is accepted as the same resource.
-```
 
 `client.CommandsAsync(...)` is the second door — the typed JSON
 command path for what WCL does not spell. Declaring a StateStore with
@@ -147,6 +146,21 @@ await client.CommandsAsync(new[]
 every resource including stores:
 `await client.WclAsync("DROP STATESTORE accounts.employees")` ≡
 `store.DropAsync()`.
+
+## Domains — strongly-typed navigation
+
+`client.Domain(name)` / `await client.GetDomainAsync(name)` return a
+strongly-typed handle that composes relative names (`"orders"` ->
+`shop.orders`) and caches catalog views (`FeedsAsync`, `ReadersAsync`,
+`WritersAsync`, `SubscriptionsAsync`, `PipesAsync`, `IndexesAsync`,
+`StateStoresAsync`).
+
+### Fluent Readers and Writers
+
+`domain.CreateReader(feed)` and `domain.CreateWriter(feed)` return
+builders that declare the resource idempotently and open a session with
+the Feed's codecs bound (`ReaderId`, `ReaderStartPoint`, `MaxPageSize`,
+`WriterId`, `OpenAsync`).
 
 ## Reading
 
@@ -184,6 +198,16 @@ consumers: `JoinAsync` → `ClaimAsync`/`RenewAsync`/`ReleaseAsync` →
   `session_epoch` in `Results[0].Data`; bind `domain.Writer(name, epoch)`
   and `AppendAsync` with a stable `Guid` request id per logical
   write.
+- **Range-affine owner-direct batching**: `WriterSessionClient` caches
+  `range_routes` and `route_epoch` from `OPEN WRITER SESSION`, partitions
+  multi-range `AppendBatchAsync` calls by 16-byte BLAKE3 `KeyToken`
+  directly to each range's Append Owner, and refreshes routes via
+  `POST /v1/writers/routes` whenever `Feedback.RouteEpoch` advances.
+- **Auto-tune & virtual clock**: `PredictiveAutoTuner` and `VirtualClock`
+  ("time machine") adapt batch cap and linger from observed arrival
+  rate, a `[0.0, 1.0]` performance slider, server
+  `QueueDepth`/`CommitLatencyUs` feedback, and a 96-slot daily load
+  curve.
 - **Ad-hoc**: `feed.AppendAsync(record)` — ephemeral writer
   identity; same request-id dedup rule.
 
