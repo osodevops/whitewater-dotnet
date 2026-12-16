@@ -242,9 +242,9 @@ public class TypedStoreTests : IDisposable
     public async Task StoreKeySetSupportsAllInlineStylesAndSingleStringFallback()
     {
         var accounts = _client.Domain("accounts");
-        var spec = StateStore.Named("employees").AddUniqueKey("passport").AddNonUniqueKey("department");
+        var spec = StateStore.Named("keyset.employees").AddUniqueKey("passport").AddNonUniqueKey("department");
         await accounts.DefineStateStoreAsync(spec);
-        var profiles = accounts.Store("employees", Codecs.Json<Profile>());
+        var profiles = accounts.Store("keyset.employees", Codecs.Json<Profile>());
 
         // 1A: Static factory PassportKeySet.With("P123", "eng")
         await profiles.PutAsync("emp-1", new Profile("emp-1", "Ada"), PassportKeySet.With("P123", "eng"));
