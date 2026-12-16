@@ -32,6 +32,14 @@ The store carries raw bytes on the wire; `Codecs` decide what your
 application sees (`accounts.Store(name, Codecs.Json<Employee>())` or
 `accounts.StateStore(name)` for raw/UTF-8 access).
 
+**Simple primary keys only:** StateStore lookups (`GetAsync`, `PutAsync`,
+`DeleteAsync`, `IterateAsync`) match on exact wire bytes, so primary keys
+must be a simple scalar type (`string`, `byte[]`, `long`, `int`, `bool`,
+or `Guid`) bound via an `ISimpleKeyCodec<T>` (`Codecs.Utf8`, `Bytes`,
+`Int64`, `Int32`, `Bool`, `Guid`). Passing a class/record or
+`Codecs.Json<T>()` as a StateStore key throws `ArgumentException` at bind
+time (class instances remain supported on **Feed** keys).
+
 ### Schema codecs — protobuf and Avro
 
 The Riverbed is bytes-only, so schema formats are a client-side

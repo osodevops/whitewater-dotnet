@@ -59,9 +59,9 @@ public sealed class Store<TKey, TValue>
 
     private Store(StateStore store, ICodec<TKey> keyCodec, ICodec<TValue> valueCodec)
     {
-        _store = store;
-        _keyCodec = keyCodec;
-        _valueCodec = valueCodec;
+        _store = store ?? throw new ArgumentNullException(nameof(store));
+        _keyCodec = Codecs.RequireSimpleKeyCodec(keyCodec);
+        _valueCodec = valueCodec ?? throw new ArgumentNullException(nameof(valueCodec));
     }
 
     /// <summary>Rebind an already-bound byte-level StateStore under

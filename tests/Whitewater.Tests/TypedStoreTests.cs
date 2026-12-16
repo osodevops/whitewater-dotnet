@@ -277,4 +277,40 @@ public class TypedStoreTests : IDisposable
         Assert.Single(n5);
         Assert.Equal("P555", n5["passport"]);
     }
+
+    private sealed record ObjectKey(string Tenant, long Id);
+
+    [Fact]
+    public void RejectsClassInstanceKeysOnStateStoresWhileAllowingSimpleKeysAndFeedObjectKeys()
+    {
+        var accounts = _client.Domain("accounts");
+        var ex = Assert.Throws<ArgumentException>(() =>
+            accounts.Store("employees", Codecs.Json<ObjectKey>(), Codecs.Json<Profile>()));
+        Assert.Contains("simple type", ex.Message);
+        Assert.Contains("Feed keys", ex.Message);
+
+        Assert.Throws<ArgumentException>(() =>
+            accounts.Store("employees", Codecs.Custom<ObjectKey>(_ => [], _ => new ObjectKey("", 0)), Codecs.Json<Profile>()));
+
+        var strStore = accounts.Store("employees", Codecs.Json<Profile>());
+        Assert.Throws<ArgumentException>(() =>
+            strStore.View(Codecs.Json<ObjectKey>(), Codecs.Json<Profile>()));
+
+        Assert.Equal("accounts.employees", accounts.Store("employees", Codecs.Utf8, Codecs.Json<Profile>()).Name);
+        Assert.Equal("accounts.employees", accounts.Store("employees", Codecs.Bytes, Codecs.Json<Profile>()).Name);
+        Assert.Equal("accounts.employees", accounts.Store("employees", Codecs.Int64, Codecs.Json<Profile>()).Name);
+        Assert.Equal("accounts.employees", accounts.Store("employees", Codecs.Int32, Codecs.Json<Profile>()).Name);
+        Assert.Equal("accounts.employees", accounts.Store("employees", Codecs.Bool, Codecs.Json<Profile>()).Name);
+        Assert.Equal("accounts.employees", accounts.Store("employees", Codecs.Guid, Codecs.Json<Profile>()).Name);
+
+        Assert.Equal(-42L, Codecs.Int64.Decode(Codecs.Int64.Encode(-42L)));
+        Assert.Equal(7, Codecs.Int32.Decode(Codecs.Int32.Encode(7)));
+        Assert.True(Codecs.Bool.Decode(Codecs.Bool.Encode(true)));
+        var g = Guid.NewGuid();
+        Assert.Equal(g, Codecs.Guid.Decode(Codecs.Guid.Encode(g)));
+
+        // Feeds continue to allow class/record keys
+        var feed = accounts.Feed("events", Codecs.Json<ObjectKey>(), Codecs.Json<Profile>());
+        Assert.Equal("accounts.events", feed.Name);
+    }
 }
