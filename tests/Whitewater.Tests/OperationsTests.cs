@@ -306,4 +306,26 @@ public class OperationsTests : IDisposable
         var second = JsonNode.Parse(_calls.ElementAt(1).Body)!.AsObject();
         Assert.Equal("gold", second["partial_text"]?.GetValue<string>());
     }
+
+    [Fact]
+    public void HistoryPolicyLegalHoldAndEraseFeedWireShapes()
+    {
+        var pol = new HistoryPolicySpec(1_800_000_000_000UL, 604_800_000_000_000UL, 50_000_000_000UL);
+        var c1 = AdminCommands.SetHistoryPolicyOnDomain("orders", pol);
+        Assert.Equal("set_history_policy", c1["command"]!.GetValue<string>());
+        Assert.Equal("domain", c1["scope"]!["kind"]!.GetValue<string>());
+        Assert.Equal(604_800_000_000_000UL, c1["policy"]!["expire_after_ns"]!.GetValue<ulong>());
+
+        var c2 = AdminCommands.SetHistoryPolicyOnFeed("orders.events", new HistoryPolicySpec(ExpireAfterNs: 86_400_000_000_000UL));
+        Assert.Equal("feed", c2["scope"]!["kind"]!.GetValue<string>());
+        Assert.Null(c2["policy"]!["tier_after_ns"]);
+
+        Assert.Equal("clear_history_policy", AdminCommands.ClearHistoryPolicyOnDomain("orders")["command"]!.GetValue<string>());
+        Assert.Equal("feed", AdminCommands.ClearHistoryPolicyOnFeed("orders.events")["scope"]!["kind"]!.GetValue<string>());
+        Assert.Equal("litigation-2026", AdminCommands.SetLegalHold("orders.events", "litigation-2026")["reason"]!.GetValue<string>());
+        Assert.Equal("drop_legal_hold", AdminCommands.DropLegalHold("orders.events")["command"]!.GetValue<string>());
+        Assert.Equal("orders.pii", AdminCommands.EraseFeed("orders.pii")["feed"]!.GetValue<string>());
+        Assert.Equal("history_policies", AdminCommands.ShowHistoryPolicies()["kind"]!.GetValue<string>());
+        Assert.Equal("legal_holds", AdminCommands.ShowLegalHolds()["kind"]!.GetValue<string>());
+    }
 }

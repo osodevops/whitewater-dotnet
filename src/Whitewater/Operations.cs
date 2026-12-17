@@ -356,3 +356,81 @@ internal static class Operations
         return keys;
     }
 }
+
+
+/// <summary>Retention and tiering policy bound to a Domain or Feed.</summary>
+public sealed record HistoryPolicySpec(
+    ulong? TierAfterNs = null,
+    ulong? ExpireAfterNs = null,
+    ulong? MaxRetainedBytes = null)
+{
+    public JsonObject ToWire()
+    {
+        var obj = new JsonObject();
+        if (TierAfterNs is ulong t) obj["tier_after_ns"] = t;
+        if (ExpireAfterNs is ulong e) obj["expire_after_ns"] = e;
+        if (MaxRetainedBytes is ulong m) obj["max_retained_bytes"] = m;
+        return obj;
+    }
+}
+
+/// <summary>Typed Control Plane governance command builders for <see cref="WhitewaterClient.CommandsAsync"/>.</summary>
+public static class AdminCommands
+{
+    public static JsonObject SetHistoryPolicyOnDomain(string domain, HistoryPolicySpec policy) => new()
+    {
+        ["command"] = "set_history_policy",
+        ["scope"] = new JsonObject { ["kind"] = "domain", ["name"] = domain },
+        ["policy"] = policy.ToWire(),
+    };
+
+    public static JsonObject SetHistoryPolicyOnFeed(string feed, HistoryPolicySpec policy) => new()
+    {
+        ["command"] = "set_history_policy",
+        ["scope"] = new JsonObject { ["kind"] = "feed", ["name"] = feed },
+        ["policy"] = policy.ToWire(),
+    };
+
+    public static JsonObject ClearHistoryPolicyOnDomain(string domain) => new()
+    {
+        ["command"] = "clear_history_policy",
+        ["scope"] = new JsonObject { ["kind"] = "domain", ["name"] = domain },
+    };
+
+    public static JsonObject ClearHistoryPolicyOnFeed(string feed) => new()
+    {
+        ["command"] = "clear_history_policy",
+        ["scope"] = new JsonObject { ["kind"] = "feed", ["name"] = feed },
+    };
+
+    public static JsonObject SetLegalHold(string feed, string? reason = null) => new()
+    {
+        ["command"] = "set_legal_hold",
+        ["feed"] = feed,
+        ["reason"] = reason is null ? null : JsonValue.Create(reason),
+    };
+
+    public static JsonObject DropLegalHold(string feed) => new()
+    {
+        ["command"] = "drop_legal_hold",
+        ["feed"] = feed,
+    };
+
+    public static JsonObject EraseFeed(string feed) => new()
+    {
+        ["command"] = "erase_feed",
+        ["feed"] = feed,
+    };
+
+    public static JsonObject ShowHistoryPolicies() => new()
+    {
+        ["command"] = "show",
+        ["kind"] = "history_policies",
+    };
+
+    public static JsonObject ShowLegalHolds() => new()
+    {
+        ["command"] = "show",
+        ["kind"] = "legal_holds",
+    };
+}
