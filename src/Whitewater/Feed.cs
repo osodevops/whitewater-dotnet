@@ -590,7 +590,7 @@ public sealed class Feed<TKey, TValue>
         {
             await _client.CreateWriterAsync(writerName, Name, ct).ConfigureAwait(false);
         }
-        catch (WhitewaterException error) when (error.Message.Contains("exists"))
+        catch (WhitewaterException error) when (error.IsAlreadyExists)
         {
             // An existing Writer is reused as-is.
         }
@@ -605,7 +605,7 @@ public sealed class Feed<TKey, TValue>
                     $"open_writer_session returned no session_epoch for {writerName}");
             }
             var sessionClient = _client.Writer(writerName, openEpoch);
-            sessionClient.ApplyRouteNode(data);
+            await sessionClient.ApplyRouteNodeAsync(data, cancel).ConfigureAwait(false);
             return sessionClient;
         }
         var session = await OpenSession(ct).ConfigureAwait(false);
@@ -621,7 +621,7 @@ public sealed class Feed<TKey, TValue>
     /// returns decoded messages.
     /// </summary>
     public async Task<FeedReader<TKey, TValue>> ReaderAsync(
-        string readerName, int maxPageSize = 64, ReaderStart? start = null,
+        string readerName, int maxPageSize = ReaderSessionClient.DefaultMaxPageSize, ReaderStart? start = null,
         CancellationToken ct = default)
     {
         readerName = InDomain(readerName);
@@ -631,7 +631,7 @@ public sealed class Feed<TKey, TValue>
                     readerName, Name, start ?? ReaderStart.Beginning(), ct)
                 .ConfigureAwait(false);
         }
-        catch (WhitewaterException error) when (error.Message.Contains("exists"))
+        catch (WhitewaterException error) when (error.IsAlreadyExists)
         {
             // An existing Reader is reused as-is.
         }
@@ -676,7 +676,7 @@ public sealed class Feed<TKey, TValue>
         Action<WhitewaterException>? onError = null)
         => _client.Subscribe(InDomain(reader), Name, start,
             records => onRecords(DecodeMessages(records)), onError,
-            maxPageSize ?? 128);
+            maxPageSize ?? ReaderSessionClient.DefaultMaxPageSize);
 
     /// <summary>A permanent, supervised consumer bound to this Feed's
     /// named Reader — iterate decoded records via

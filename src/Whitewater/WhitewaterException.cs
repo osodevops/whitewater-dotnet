@@ -14,6 +14,14 @@ public class WhitewaterException : Exception
     public int Status { get; }
     public string? Code { get; }
 
+    /// <summary>True when a create was refused because the resource is
+    /// already declared (<c>resource.exists</c>). Servers that predate the
+    /// code sent only the message, so a code-less refusal falls back to the
+    /// server's exact refusal prefix — never a loose text match.</summary>
+    public bool IsAlreadyExists => Code is not null
+        ? Code == "resource.exists"
+        : Message.Contains("resource already exists: ", StringComparison.Ordinal);
+
     public WhitewaterException(int status, string? code, string message)
         : base(message)
     {

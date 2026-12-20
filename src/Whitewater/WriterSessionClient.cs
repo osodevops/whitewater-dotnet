@@ -91,17 +91,16 @@ public sealed class WriterSessionClient
         var response = await _transport
             .PostAsync("/v1/writers/routes", new JsonObject { ["writer"] = _writer }, ct)
             .ConfigureAwait(false);
-        ApplyRouteNode(response);
+        await ApplyRouteNodeAsync(response, ct).ConfigureAwait(false);
         return RouteEpoch;
     }
 
-    internal void ApplyRouteNode(JsonNode? node)
+    internal async Task ApplyRouteNodeAsync(JsonNode? node, CancellationToken ct)
     {
         if (node is null) return;
         var epoch = node["route_epoch"]?.GetValue<long>() ?? 0;
         var arr = (node["range_routes"] ?? node["routes"]) as JsonArray;
         if (arr is null || arr.Count == 0) return;
-        var eps = _transport.Endpoints;
         var list = new List<RouteEntry>(arr.Count);
         foreach (var item in arr)
         {
@@ -113,18 +112,9 @@ public sealed class WriterSessionClient
                 endBytes = Convert.FromHexString(endHex);
             }
             var owner = item["owner"]?.GetValue<string>() ?? "";
-            Uri? ownerUri = null;
-            for (int i = 0; i < eps.Count; i++)
-            {
-                var num = (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
-                if (owner.EndsWith("node" + num, StringComparison.Ordinal)
-                    || owner.EndsWith("-" + num, StringComparison.Ordinal))
-                {
-                    ownerUri = eps[i];
-                    break;
-                }
-            }
-            if (ownerUri is null && eps.Count > 0) ownerUri = eps[0];
+            // An owner no configured endpoint reports stays null: the batch
+            // goes to any Node, which forwards. Names are never guessed.
+            var ownerUri = await _transport.EndpointForNodeAsync(owner, ct).ConfigureAwait(false);
             list.Add(new RouteEntry(endBytes, ownerUri));
         }
         Interlocked.Exchange(ref _routeEpoch, epoch);

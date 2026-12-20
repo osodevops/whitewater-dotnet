@@ -18,7 +18,12 @@ public sealed class ReaderSessionClient
         _reader = reader;
     }
 
-    public Task<ReaderSession> OpenAsync(int capacity = 64, CancellationToken ct = default)
+    /// <summary>Default records per page for consumers, subscriptions and
+    /// Reader builders. Each page costs a durable progress commit, so small
+    /// pages cap throughput; smaller pages only narrow replay after a crash.</summary>
+    public const int DefaultMaxPageSize = 1000;
+
+    public Task<ReaderSession> OpenAsync(int capacity = DefaultMaxPageSize, CancellationToken ct = default)
         => OpenAsync(capacity, Guid.NewGuid(), ct);
 
     public async Task<ReaderSession> OpenAsync(

@@ -273,7 +273,7 @@ public sealed class Domain
         ReaderStart start,
         Func<IReadOnlyList<FeedRecord>, Task> onRecords,
         Action<WhitewaterException>? onError = null,
-        int maxPageSize = 128)
+        int maxPageSize = ReaderSessionClient.DefaultMaxPageSize)
         => new(_client, Resolve(reader), Resolve(feed), start,
             maxPageSize, onRecords, onError);
 
@@ -682,7 +682,7 @@ public sealed class ReaderBuilder<TKey, TValue>
     private readonly Feed<TKey, TValue> _feed;
     private string? _readerId;
     private ReaderStart _start = ReaderStart.Beginning();
-    private int _maxPageSize = 128;
+    private int _maxPageSize = ReaderSessionClient.DefaultMaxPageSize;
 
     internal ReaderBuilder(WhitewaterClient client, Domain domain, Feed<TKey, TValue> feed)
     {

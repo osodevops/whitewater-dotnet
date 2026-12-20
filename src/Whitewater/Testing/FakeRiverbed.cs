@@ -22,7 +22,7 @@ namespace Whitewater.Testing;
 /// <list type="bullet">
 /// <item>Declarations flow through the same WCL/commands surface the
 /// client uses — <c>CREATE WRITER … TO</c>/<c>CREATE READER … FROM</c>
-/// bind sessions to Feeds; duplicates refuse with an "exists" message
+/// bind sessions to Feeds; duplicates refuse with the server's "resource.exists" code
 /// the facades already handle.</item>
 /// <item>Appends commit ordered records with opaque cursors and uuid
 /// message_ids; (writer, session_epoch, request_id) retries return the
@@ -287,6 +287,7 @@ public sealed class FakeRiverbed : IDisposable, IAsyncDisposable
         ["status"] = "ok",
         ["version"] = "fake-riverbed",
         ["node_id"] = NodeId,
+        ["storage_node_id"] = NodeId,
         ["members"] = 1,
         ["protocol"] = new JsonObject { ["major"] = 1, ["minor"] = 0 },
         ["limits"] = new JsonObject
@@ -1346,8 +1347,9 @@ public sealed class FakeRiverbed : IDisposable, IAsyncDisposable
         }
     }
 
+    // The server's duplicate-create refusal: "resource.exists" + its message shape.
     private static Refusal Exists(string kind, string name)
-        => Refusal.BadRequest($"{kind} '{name}' already exists");
+        => new(400, $"resource already exists: {kind} {name}", "resource.exists");
 
     private JsonNode ExecuteWcl(string statement)
     {

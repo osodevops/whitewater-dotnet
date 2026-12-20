@@ -45,7 +45,7 @@ public sealed class FeedConsumer<TKey, TValue> : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
 
     private ReaderStart _start = ReaderStart.Beginning();
-    private int _maxPageSize = 128;
+    private int _maxPageSize = ReaderSessionClient.DefaultMaxPageSize;
     private TimeSpan _initialBackoff = TimeSpan.FromMilliseconds(250);
     private TimeSpan _maxBackoff = TimeSpan.FromSeconds(30);
     private Func<FeedMessage<TKey, TValue>, ValueTask>? _onRecord;
@@ -83,7 +83,7 @@ public sealed class FeedConsumer<TKey, TValue> : IAsyncDisposable
         return this;
     }
 
-    /// <summary>Max records delivered per page (default 128).</summary>
+    /// <summary>Max records delivered per page (default <see cref="ReaderSessionClient.DefaultMaxPageSize"/>).</summary>
     public FeedConsumer<TKey, TValue> WithMaxPageSize(int maxPageSize)
     {
         _maxPageSize = maxPageSize;

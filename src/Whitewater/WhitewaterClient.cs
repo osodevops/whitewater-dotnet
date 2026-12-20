@@ -714,5 +714,5 @@ public sealed class WhitewaterClient
     /// <summary>Collection-level StateStore operations: declare, drop.</summary>
     internal StateStoresClient StateStores { get; }
 
-    private const int SubscribeCapacity = 128;
+    private const int SubscribeCapacity = ReaderSessionClient.DefaultMaxPageSize;
 }

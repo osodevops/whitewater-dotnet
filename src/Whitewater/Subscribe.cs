@@ -134,12 +134,9 @@ public sealed class Subscription : IAsyncDisposable
         {
             await client.CreateReaderAsync(readerName, feed, start, ct).ConfigureAwait(false);
         }
-        catch (WhitewaterException.Refused error)
+        catch (WhitewaterException error) when (error.IsAlreadyExists)
         {
-            if (!error.Message.Contains("exists", StringComparison.OrdinalIgnoreCase))
-            {
-                throw;
-            }
+            // An existing Reader is reused as-is.
         }
     }
 

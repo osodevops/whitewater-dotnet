@@ -26,6 +26,53 @@ internal sealed class Transport
     public SchemaRegistry SchemaRegistry { get; }
     public IReadOnlyList<Uri> Endpoints => _endpoints;
 
+    // storage_node_id -> the configured endpoint that reported it on /health.
+    private readonly Dictionary<string, Uri> _nodeIdentities = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _identityGate = new(1, 1);
+    private DateTime _identitiesProbedAt = DateTime.MinValue;
+    private static readonly TimeSpan IdentityReprobe = TimeSpan.FromSeconds(30);
+
+    /// <summary>The configured endpoint whose <c>GET /health</c> reports
+    /// <paramref name="storageNodeId"/> — how a range owner maps to an
+    /// address this client can reach — or null when none does (send
+    /// anywhere; the Node forwards). Probes lazily, at most once per 30s.</summary>
+    public async Task<Uri?> EndpointForNodeAsync(string? storageNodeId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(storageNodeId)) return null;
+        await _identityGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_nodeIdentities.TryGetValue(storageNodeId, out var known)) return known;
+            if (DateTime.UtcNow - _identitiesProbedAt < IdentityReprobe) return null;
+            foreach (var endpoint in _endpoints)
+            {
+                try
+                {
+                    using var probe = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    probe.CancelAfter(TimeSpan.FromSeconds(5));
+                    using var response = await _http.GetAsync(new Uri(endpoint, "/health"), probe.Token)
+                        .ConfigureAwait(false);
+                    if (!response.IsSuccessStatusCode) continue;
+                    var health = JsonNode.Parse(await response.Content.ReadAsStringAsync(probe.Token).ConfigureAwait(false));
+                    var id = health?["storage_node_id"]?.GetValue<string>();
+                    if (!string.IsNullOrEmpty(id)) _nodeIdentities[id] = endpoint;
+                }
+                catch (Exception error) when (error is HttpRequestException or OperationCanceledException
+                                              or System.Text.Json.JsonException or InvalidOperationException)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    // An unreachable Node stays unmapped until the next probe.
+                }
+            }
+            _identitiesProbedAt = DateTime.UtcNow;
+            return _nodeIdentities.TryGetValue(storageNodeId, out var found) ? found : null;
+        }
+        finally
+        {
+            _identityGate.Release();
+        }
+    }
+
     public Transport(IReadOnlyList<Uri> endpoints, string apiKey, TimeSpan timeout)
     {
         if (endpoints.Count == 0)
