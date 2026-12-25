@@ -1,3 +1,4 @@
+using Whitewater.Internal;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
@@ -57,6 +58,10 @@ public sealed class FakeRiverbed : IDisposable, IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _serving;
     private readonly ConcurrentQueue<RecordedRequest> _requests = new();
+    private int _binaryAppendBatches;
+    private long _routeEpoch = 1;
+    public int BinaryAppendBatches => Volatile.Read(ref _binaryAppendBatches);
+    public void SetRouteEpoch(long epoch) => Interlocked.Exchange(ref _routeEpoch, epoch);
 
     private readonly Dictionary<string, FeedState> _feeds = new();
     private readonly Dictionary<string, WriterState> _writers = new();
@@ -173,18 +178,30 @@ public sealed class FakeRiverbed : IDisposable, IAsyncDisposable
     {
         var request = context.Request;
         var path = request.Url?.AbsolutePath ?? "";
-        using var reader = new StreamReader(request.InputStream, Encoding.UTF8);
-        var body = await reader.ReadToEndAsync().ConfigureAwait(false);
-        _requests.Enqueue(new RecordedRequest(
-            request.HttpMethod, request.Url?.PathAndQuery ?? path, body));
-
+        using var ms = new MemoryStream();
+        await request.InputStream.CopyToAsync(ms).ConfigureAwait(false);
+        var rawBytes = ms.ToArray();
+        bool isFrames = request.ContentType != null && request.ContentType.StartsWith(Wire.FramesMediaType, StringComparison.OrdinalIgnoreCase);
+        bool wantsFrames = (request.Headers["Accept"] ?? "").Contains(Wire.FramesMediaType, StringComparison.OrdinalIgnoreCase);
+        string body;
+        JsonNode? parsed = null;
         int status;
         string response;
         try
         {
-            JsonNode? parsed = body.Length > 0 ? JsonNode.Parse(body) : null;
-            (status, response) = Route(
-                request.HttpMethod, path, request.Url?.Query ?? "", parsed);
+            if (isFrames && path == "/v1/writers/append-batch")
+            {
+                Interlocked.Increment(ref _binaryAppendBatches);
+                parsed = Wire.DecodeAppendFramePageToJson(rawBytes);
+                body = parsed.ToJsonString();
+            }
+            else
+            {
+                body = Encoding.UTF8.GetString(rawBytes);
+                parsed = body.Length > 0 ? JsonNode.Parse(body) : null;
+            }
+            _requests.Enqueue(new RecordedRequest(request.HttpMethod, request.Url?.PathAndQuery ?? path, body));
+            (status, response) = Route(request.HttpMethod, path, request.Url?.Query ?? "", parsed);
         }
         catch (System.Text.Json.JsonException)
         {
@@ -202,6 +219,18 @@ public sealed class FakeRiverbed : IDisposable, IAsyncDisposable
             response = ErrorBody($"fake riverbed fault: {error.Message}", null);
         }
 
+        if (status == 200 && wantsFrames && path == "/v1/writers/append-batch")
+        {
+            var replyNode = JsonNode.Parse(response)!;
+            var frameBytes = Wire.EncodeBatchResponseFrames(replyNode);
+            context.Response.StatusCode = 200;
+            context.Response.ContentType = Wire.FramesMediaType;
+            context.Response.Headers["x-whitewater-route-epoch"] = Interlocked.Read(ref _routeEpoch).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            context.Response.ContentLength64 = frameBytes.Length;
+            await context.Response.OutputStream.WriteAsync(frameBytes).ConfigureAwait(false);
+            context.Response.Close();
+            return;
+        }
         var bytes = Encoding.UTF8.GetBytes(response);
         context.Response.StatusCode = status;
         context.Response.ContentType = "application/json";
@@ -262,6 +291,16 @@ public sealed class FakeRiverbed : IDisposable, IAsyncDisposable
             "/v1/admin/wcl" => Wcl(body),
             "/v1/admin/commands" => Commands(body),
             "/v1/writers/append" => (200, WriterAppend(Require(body)).ToJsonString()),
+            "/v1/writers/routes" => (200, new JsonObject
+            {
+                ["route_epoch"] = Interlocked.Read(ref _routeEpoch),
+                ["range_routes"] = new JsonArray(new JsonObject
+                {
+                    ["range_id"] = "r1",
+                    ["owner"] = Health()["storage_node_id"]!.GetValue<string>(),
+                    ["end_exclusive"] = null,
+                }),
+            }.ToJsonString()),
             "/v1/writers/append-batch" => (200, WriterAppendBatch(Require(body)).ToJsonString()),
             "/v1/feeds/append" => (200, FeedAppend(Require(body)).ToJsonString()),
             "/v1/readers/open" => (200, ReaderOpen(Require(body)).ToJsonString()),

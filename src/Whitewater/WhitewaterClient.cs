@@ -14,10 +14,25 @@ public sealed class WhitewaterClient
     internal FeedClient Feeds { get; }
 
     public WhitewaterClient(string apiKey, IReadOnlyList<Uri> endpoints, TimeSpan? timeout = null)
+        : this(apiKey, endpoints, timeout, null)
     {
-        _transport = new Transport(endpoints, apiKey, timeout ?? TimeSpan.FromSeconds(60));
+    }
+
+    public WhitewaterClient(string apiKey, IReadOnlyList<Uri> endpoints, TimeSpan? timeout, string? tlsCaPem)
+    {
+        _transport = new Transport(endpoints, apiKey, timeout ?? TimeSpan.FromSeconds(60), tlsCaPem);
         Feeds = new FeedClient(_transport);
         StateStores = new StateStoresClient(_transport);
+    }
+
+    public static WhitewaterClient WithTlsCaPem(string apiKey, IReadOnlyList<Uri> endpoints, string tlsCaPem, TimeSpan? timeout = null)
+        => new(apiKey, endpoints, timeout, tlsCaPem);
+
+    public static WhitewaterClient WithTlsCaCertPath(string apiKey, IReadOnlyList<Uri> endpoints, string caCertPath, TimeSpan? timeout = null)
+    {
+        if (string.IsNullOrWhiteSpace(caCertPath) || !File.Exists(caCertPath))
+            throw new ArgumentException($"TLS CA certificate not found: {caCertPath}", nameof(caCertPath));
+        return new WhitewaterClient(apiKey, endpoints, timeout, File.ReadAllText(caCertPath));
     }
 
     /// <summary>Shared transport for low-level calls not yet covered by

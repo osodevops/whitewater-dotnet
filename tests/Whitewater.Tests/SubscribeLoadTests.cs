@@ -110,8 +110,12 @@ public class SubscribeLoadTests : IDisposable
                 return;
             }
             var path = context.Request.Url?.AbsolutePath ?? "";
-            using var reader = new StreamReader(context.Request.InputStream, Encoding.UTF8);
-            var body = await reader.ReadToEndAsync();
+            using var ms = new MemoryStream();
+            await context.Request.InputStream.CopyToAsync(ms);
+            var raw = ms.ToArray();
+            var body = context.Request.ContentType != null && context.Request.ContentType.StartsWith(Whitewater.Internal.Wire.FramesMediaType, StringComparison.OrdinalIgnoreCase)
+                ? Whitewater.Internal.Wire.DecodeAppendFramePageToJson(raw).ToJsonString()
+                : Encoding.UTF8.GetString(raw);
             _calls.Enqueue((path, body));
             var response = Route(path);
             var bytes = Encoding.UTF8.GetBytes(response);
@@ -250,7 +254,7 @@ public class SubscribeLoadTests : IDisposable
         await sub.DisposeAsync();
 
         Assert.Single(batches);
-        Assert.Single(_calls.Where(c => c.Path == "/v1/admin/wcl"));
+        Assert.Single(_calls, c => c.Path == "/v1/admin/wcl");
         var ack = _calls.FirstOrDefault(c => c.Path == "/v1/readers/ack");
         Assert.NotEqual(default, ack);
         Assert.Equal("d1", JsonNode.Parse(ack.Body)!["cursor"]!.GetValue<string>());

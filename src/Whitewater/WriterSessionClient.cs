@@ -30,15 +30,18 @@ public sealed class WriterSessionClient
     private readonly string _writer;
     private readonly long _sessionEpoch;
     private readonly bool _compression;
+    private readonly bool _binaryAppends;
     private volatile IReadOnlyList<RouteEntry> _routes = Array.Empty<RouteEntry>();
     private long _routeEpoch;
 
-    internal WriterSessionClient(Transport transport, string writer, long sessionEpoch, bool compression = false)
+    internal WriterSessionClient(
+        Transport transport, string writer, long sessionEpoch, bool compression = false, bool binaryAppends = true)
     {
         _transport = transport;
         _writer = writer;
         _sessionEpoch = sessionEpoch;
         _compression = compression;
+        _binaryAppends = binaryAppends;
     }
 
     /// <summary>The session's fencing epoch.</summary>
@@ -56,7 +59,13 @@ public sealed class WriterSessionClient
     }
 
     public WriterSessionClient UseCompression(bool enabled = true) =>
-        new(_transport, _writer, _sessionEpoch, enabled);
+        new(_transport, _writer, _sessionEpoch, enabled, _binaryAppends);
+
+    public WriterSessionClient UseBinary(bool enabled = true) =>
+        new(_transport, _writer, _sessionEpoch, _compression, enabled);
+
+    public WriterSessionClient UseJson(bool enabled = true) =>
+        UseBinary(!enabled);
 
     /// <summary>Idempotent single append; the same requestId dedups on the server.</summary>
     public async Task<AppendResult> AppendAsync(
@@ -236,21 +245,34 @@ public sealed class WriterSessionClient
         Uri? ownerTarget, IReadOnlyList<AppendInput> records, long cachedEpoch, CancellationToken ct)
     {
         var feed = _transport.SchemaRegistry.FeedForWriter(_writer);
-        var array = new JsonArray();
+        var prepared = new List<AppendInput>(records.Count);
         foreach (var record in records)
         {
             if (feed != null)
-            {
                 await _transport.SchemaRegistry.ValidateResourceWriteAsync(feed, record.Key, record.Payload, ct).ConfigureAwait(false);
+            prepared.Add(record.RequestId.HasValue ? record : record with { RequestId = Guid.NewGuid() });
+        }
+        if (_binaryAppends)
+        {
+            var page = Wire.EncodeAppendFramePage(_writer, _sessionEpoch, _compression, prepared);
+            (byte[] Body, string ContentType, long RouteEpoch) reply;
+            if (ownerTarget is not null)
+            {
+                try { reply = await _transport.PostFramesOnAsync(ownerTarget, "/v1/writers/append-batch", page, ct).ConfigureAwait(false); }
+                catch (WhitewaterException.Unavailable) { reply = await _transport.PostFramesOnAsync(null, "/v1/writers/append-batch", page, ct).ConfigureAwait(false); }
             }
-            var body = Wire.AppendRequest(
-                record.RequestId ?? Guid.NewGuid(),
-                _writer,
-                _sessionEpoch,
-                record.Key,
-                record.Payload,
-                record.EventTimeNs,
-                record.Metadata ?? new Dictionary<string, byte[]>());
+            else reply = await _transport.PostFramesOnAsync(null, "/v1/writers/append-batch", page, ct).ConfigureAwait(false);
+            var batchResult = reply.Body.Length >= 4 && reply.Body[0] == (byte)'F' && reply.Body[1] == (byte)'S' && reply.Body[2] == (byte)'B' && reply.Body[3] == (byte)'1'
+                ? Wire.DecodeBatchResponseFrames(reply.Body, reply.RouteEpoch)
+                : DecodeBatchJson(reply.Body.Length > 0 ? JsonNode.Parse(reply.Body) : null, reply.RouteEpoch);
+            if (batchResult.Feedback.RouteEpoch > 0 && cachedEpoch > 0 && batchResult.Feedback.RouteEpoch != cachedEpoch)
+                try { await RefreshRoutesAsync(ct).ConfigureAwait(false); } catch { }
+            return batchResult;
+        }
+        var array = new JsonArray();
+        foreach (var record in prepared)
+        {
+            var body = Wire.AppendRequest(record.RequestId!.Value, _writer, _sessionEpoch, record.Key, record.Payload, record.EventTimeNs, record.Metadata ?? new Dictionary<string, byte[]>());
             if (_compression) body["use_compression"] = true;
             array.Add(body);
         }
@@ -258,38 +280,23 @@ public sealed class WriterSessionClient
         JsonNode? response;
         if (ownerTarget is not null)
         {
-            try
-            {
-                response = await _transport.PostOnAsync(ownerTarget, "/v1/writers/append-batch", payload, ct).ConfigureAwait(false);
-            }
-            catch (WhitewaterException.Unavailable)
-            {
-                response = await _transport.PostAsync("/v1/writers/append-batch", payload, ct).ConfigureAwait(false);
-            }
+            try { response = await _transport.PostOnAsync(ownerTarget, "/v1/writers/append-batch", payload, ct).ConfigureAwait(false); }
+            catch (WhitewaterException.Unavailable) { response = await _transport.PostAsync("/v1/writers/append-batch", payload, ct).ConfigureAwait(false); }
         }
-        else
-        {
-            response = await _transport.PostAsync("/v1/writers/append-batch", payload, ct).ConfigureAwait(false);
-        }
+        else response = await _transport.PostAsync("/v1/writers/append-batch", payload, ct).ConfigureAwait(false);
+        var decoded = DecodeBatchJson(response, 0);
+        if (decoded.Feedback.RouteEpoch > 0 && cachedEpoch > 0 && decoded.Feedback.RouteEpoch != cachedEpoch)
+            try { await RefreshRoutesAsync(ct).ConfigureAwait(false); } catch { }
+        return decoded;
+    }
+
+    private static AppendBatchResult DecodeBatchJson(JsonNode? response, long headerRouteEpoch)
+    {
         var results = new List<AppendResult>();
         if (response?["results"] is JsonArray resultsNode)
-        {
-            foreach (var item in resultsNode)
-            {
-                results.Add(Wire.AppendResultOf(item));
-            }
-        }
+            foreach (var item in resultsNode) results.Add(Wire.AppendResultOf(item));
         var fb = Wire.Feedback(response?["feedback"]);
-        if (fb.RouteEpoch > 0 && cachedEpoch > 0 && fb.RouteEpoch != cachedEpoch)
-        {
-            try
-            {
-                await RefreshRoutesAsync(ct).ConfigureAwait(false);
-            }
-            catch
-            {
-            }
-        }
+        if (fb.RouteEpoch == 0 && headerRouteEpoch > 0) fb = fb with { RouteEpoch = headerRouteEpoch };
         return new AppendBatchResult(results, fb);
     }
 

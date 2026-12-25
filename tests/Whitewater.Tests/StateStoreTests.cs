@@ -42,10 +42,25 @@ public class StateStoreTests : IDisposable
 
     public StateStoreTests()
     {
-        _listener = new HttpListener();
-        var port = FreePort();
-        _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
-        _listener.Start();
+        int port = 0;
+        HttpListener? bound = null;
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            var candidate = new HttpListener();
+            port = FreePort();
+            candidate.Prefixes.Add($"http://127.0.0.1:{port}/");
+            try
+            {
+                candidate.Start();
+                bound = candidate;
+                break;
+            }
+            catch (HttpListenerException) when (attempt < 7)
+            {
+                candidate.Close();
+            }
+        }
+        _listener = bound!;
         _client = new WhitewaterClient(
             "test-key", new[] { new Uri($"http://127.0.0.1:{port}") });
         _ = Task.Run(Serve);

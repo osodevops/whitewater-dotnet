@@ -391,4 +391,181 @@ internal static class Wire
     {
         return new InvalidOperationException($"Riverbed response missing {field}");
     }
+
+    internal const string FramesMediaType = "application/vnd.whitewater.frames";
+    private static readonly uint[] Crc32Table = BuildCrc32Table();
+    private static uint[] BuildCrc32Table()
+    {
+        var table = new uint[256];
+        for (uint i = 0; i < 256; i++)
+        {
+            uint c = i;
+            for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        return table;
+    }
+    internal static uint Crc32(ReadOnlySpan<byte> data)
+    {
+        uint crc = 0xFFFFFFFFu;
+        foreach (byte b in data) crc = Crc32Table[(crc ^ b) & 0xFF] ^ (crc >> 8);
+        return crc ^ 0xFFFFFFFFu;
+    }
+    private static void WriteU16Be(MemoryStream s, ushort v) { Span<byte> b = stackalloc byte[2]; System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(b, v); s.Write(b); }
+    private static void WriteU32Be(MemoryStream s, uint v) { Span<byte> b = stackalloc byte[4]; System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(b, v); s.Write(b); }
+    private static void WriteU64Be(MemoryStream s, ulong v) { Span<byte> b = stackalloc byte[8]; System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(b, v); s.Write(b); }
+    private static void WriteI64Be(MemoryStream s, long v) { Span<byte> b = stackalloc byte[8]; System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(b, v); s.Write(b); }
+
+    internal static byte[] EncodeAppendFramePage(
+        string writer, long sessionEpoch, bool compression, IReadOnlyList<WriterSessionClient.AppendInput> records)
+    {
+        var wb = System.Text.Encoding.UTF8.GetBytes(writer);
+        if (wb.Length > ushort.MaxValue) throw new ArgumentException($"writer name too long: {wb.Length}");
+        using var page = new MemoryStream(4 + records.Count * 128);
+        WriteU32Be(page, (uint)records.Count);
+        foreach (var r in records)
+        {
+            using var body = new MemoryStream(128);
+            body.Write("FSA1"u8);
+            WriteU16Be(body, (ushort)wb.Length);
+            body.Write(wb);
+            body.Write((r.RequestId ?? Guid.NewGuid()).ToByteArray(bigEndian: true));
+            WriteU64Be(body, (ulong)sessionEpoch);
+            byte flags = (byte)((r.EventTimeNs.HasValue ? 1 : 0) | (compression ? 2 : 0));
+            body.WriteByte(flags);
+            if (r.EventTimeNs.HasValue) WriteI64Be(body, r.EventTimeNs.Value);
+            var key = r.Key ?? Array.Empty<byte>();
+            WriteU32Be(body, (uint)key.Length);
+            body.Write(key);
+            WriteU32Be(body, (uint)r.Payload.Length);
+            body.Write(r.Payload);
+            if (r.Metadata is { Count: > 0 } meta)
+            {
+                var keys = meta.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
+                WriteU16Be(body, (ushort)keys.Count);
+                foreach (var k in keys)
+                {
+                    var kb = System.Text.Encoding.UTF8.GetBytes(k);
+                    var vb = meta[k];
+                    WriteU16Be(body, (ushort)kb.Length);
+                    WriteU32Be(body, (uint)vb.Length);
+                    body.Write(kb);
+                    body.Write(vb);
+                }
+            }
+            else WriteU16Be(body, 0);
+            var raw = body.ToArray();
+            WriteU32Be(page, (uint)raw.Length);
+            page.Write(raw);
+            WriteU32Be(page, Crc32(raw));
+        }
+        return page.ToArray();
+    }
+
+    internal static AppendBatchResult DecodeBatchResponseFrames(byte[] body, long routeEpoch)
+    {
+        if (body.Length < 41 || body[0] != (byte)'F' || body[1] != (byte)'S' || body[2] != (byte)'B' || body[3] != (byte)'1')
+            throw new InvalidOperationException("invalid FSB1 batch response");
+        var span = body.AsSpan();
+        int count = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(span.Slice(4, 4));
+        var fb = new ServerFeedback(
+            (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(span.Slice(8, 4)),
+            (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(span.Slice(12, 4)),
+            System.Buffers.Binary.BinaryPrimitives.ReadDoubleBigEndian(span.Slice(16, 8)),
+            (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(span.Slice(24, 8)),
+            (long)System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(span.Slice(32, 8)),
+            span[40] != 0, routeEpoch, 0, 0);
+        int pos = 41;
+        var results = new List<AppendResult>(count);
+        for (int i = 0; i < count; i++)
+        {
+            if (body.Length - pos < 20) throw new InvalidOperationException("truncated FSB1 result");
+            var msgId = new Guid(span.Slice(pos, 16), bigEndian: true); pos += 16;
+            bool dedup = span[pos++] != 0;
+            bool hotKey = span[pos++] != 0;
+            int curLen = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(span.Slice(pos, 2)); pos += 2;
+            if (body.Length - pos < curLen) throw new InvalidOperationException("truncated FSB1 cursor");
+            var cursor = new Cursor(System.Text.Encoding.UTF8.GetString(span.Slice(pos, curLen))); pos += curLen;
+            results.Add(new AppendResult(msgId, cursor, dedup, fb with { HotKey = hotKey }));
+        }
+        if (pos != body.Length) throw new InvalidOperationException("trailing bytes in FSB1 response");
+        return new AppendBatchResult(results, fb);
+    }
+
+    internal static JsonObject DecodeAppendFramePageToJson(byte[] bytes)
+    {
+        var span = bytes.AsSpan();
+        if (span.Length < 4) throw new InvalidOperationException("truncated FSA1 page");
+        int count = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(span.Slice(0, 4));
+        int pos = 4;
+        var records = new JsonArray();
+        for (int i = 0; i < count; i++)
+        {
+            int bodyLen = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(span.Slice(pos, 4)); pos += 4;
+            var fb = span.Slice(pos, bodyLen); pos += bodyLen;
+            uint crc = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(span.Slice(pos, 4)); pos += 4;
+            if (Crc32(fb) != crc) throw new InvalidOperationException("corrupt FSA1 checksum");
+            int p = 0;
+            if (fb.Length < 4 || fb[0] != (byte)'F' || fb[1] != (byte)'S' || fb[2] != (byte)'A' || fb[3] != (byte)'1')
+                throw new InvalidOperationException("not an FSA1 frame");
+            p += 4;
+            int wLen = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(fb.Slice(p, 2)); p += 2;
+            var writer = System.Text.Encoding.UTF8.GetString(fb.Slice(p, wLen)); p += wLen;
+            var reqId = new Guid(fb.Slice(p, 16), bigEndian: true); p += 16;
+            long epoch = (long)System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(fb.Slice(p, 8)); p += 8;
+            byte flags = fb[p++];
+            var rec = new JsonObject { ["request_id"] = reqId.ToString(), ["writer"] = writer, ["session_epoch"] = epoch };
+            if ((flags & 0x01) != 0)
+            {
+                long ev = System.Buffers.Binary.BinaryPrimitives.ReadInt64BigEndian(fb.Slice(p, 8)); p += 8;
+                rec["event_time_ns"] = ev.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            if ((flags & 0x02) != 0) rec["use_compression"] = true;
+            int kLen = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(fb.Slice(p, 4)); p += 4;
+            if (kLen > 0) rec["key_base64"] = Convert.ToBase64String(fb.Slice(p, kLen)); p += kLen;
+            int pLen = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(fb.Slice(p, 4)); p += 4;
+            rec["payload_base64"] = Convert.ToBase64String(fb.Slice(p, pLen)); p += pLen;
+            int mCount = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(fb.Slice(p, 2)); p += 2;
+            var meta = new JsonObject();
+            for (int m = 0; m < mCount; m++)
+            {
+                int nLen = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(fb.Slice(p, 2)); p += 2;
+                int vLen = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(fb.Slice(p, 4)); p += 4;
+                var name = System.Text.Encoding.UTF8.GetString(fb.Slice(p, nLen)); p += nLen;
+                meta[name] = Convert.ToBase64String(fb.Slice(p, vLen)); p += vLen;
+            }
+            rec["metadata_base64"] = meta;
+            if (p != fb.Length) throw new InvalidOperationException("trailing FSA1 bytes");
+            records.Add(rec);
+        }
+        return new JsonObject { ["records"] = records };
+    }
+
+    internal static byte[] EncodeBatchResponseFrames(JsonNode reply)
+    {
+        var results = reply["results"] as JsonArray ?? new JsonArray();
+        var feedback = reply["feedback"] as JsonObject;
+        using var ms = new MemoryStream(41 + results.Count * 64);
+        ms.Write("FSB1"u8);
+        WriteU32Be(ms, (uint)results.Count);
+        WriteU32Be(ms, (uint)(feedback?["recommended_batch_count"]?.GetValue<int>() ?? 0));
+        WriteU32Be(ms, (uint)(feedback?["recommended_batch_bytes"]?.GetValue<int>() ?? 0));
+        Span<byte> db = stackalloc byte[8];
+        System.Buffers.Binary.BinaryPrimitives.WriteDoubleBigEndian(db, feedback?["pressure"]?.GetValue<double>() ?? 0.0);
+        ms.Write(db);
+        WriteU64Be(ms, (ulong)(feedback?["retry_after_ms"]?.GetValue<long>() ?? 0));
+        WriteU64Be(ms, (ulong)(feedback?["max_frame_bytes"]?.GetValue<long>() ?? 0));
+        ms.WriteByte((feedback?["hot_key"]?.GetValue<bool>() ?? false) ? (byte)1 : (byte)0);
+        foreach (var item in results)
+        {
+            var id = Guid.Parse(item?["message_id"]?.GetValue<string>() ?? Guid.Empty.ToString());
+            ms.Write(id.ToByteArray(bigEndian: true));
+            ms.WriteByte((item?["deduplicated"]?.GetValue<bool>() ?? false) ? (byte)1 : (byte)0);
+            ms.WriteByte((item?["feedback"]?["hot_key"]?.GetValue<bool>() ?? false) ? (byte)1 : (byte)0);
+            var cur = System.Text.Encoding.UTF8.GetBytes(item?["cursor"]?.GetValue<string>() ?? "");
+            WriteU16Be(ms, (ushort)cur.Length);
+            ms.Write(cur);
+        }
+        return ms.ToArray();
+    }
 }
